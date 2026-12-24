@@ -101,10 +101,12 @@ func (r *Registry) Register(name string, f Factory, opts ...Option) error {
 	return nil
 }
 
-// Replace replaces an existing exact selection name's factory. It is used by
-// city composition to bind a city-aware implementation to a builtin selection
-// name (for example, hybrid resolving the city's pack-declared local runtime).
-func (r *Registry) Replace(name string, f Factory) error {
+// Replace replaces an existing exact selection name's factory. It preserves
+// the registration's host capabilities unless explicit options are supplied.
+// City composition uses it to bind a city-aware implementation to a builtin
+// selection name (for example, hybrid resolving the city's pack-declared local
+// runtime).
+func (r *Registry) Replace(name string, f Factory, opts ...Option) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("replacing runtime provider: name is empty")
@@ -114,10 +116,16 @@ func (r *Registry) Replace(name string, f Factory) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, exists := r.exact[name]; !exists {
+	existing, exists := r.exact[name]
+	if !exists {
 		return fmt.Errorf("replacing runtime provider %q: name not registered", name)
 	}
-	r.exact[name] = f
+	if len(opts) == 0 {
+		existing.factory = f
+		r.exact[name] = existing
+		return nil
+	}
+	r.exact[name] = newEntry(f, opts)
 	return nil
 }
 
