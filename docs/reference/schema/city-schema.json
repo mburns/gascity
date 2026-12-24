@@ -2007,6 +2007,23 @@
       ],
       "description": "GitHubPRMonitorPatch modifies an existing GitHub PR readiness monitor by name."
     },
+    "HybridConfig": {
+      "properties": {
+        "local": {
+          "type": "string",
+          "description": "Local is the runtime selection name for sessions that stay local.\nEmpty defaults to \"tmux\".",
+          "default": "tmux"
+        },
+        "remote": {
+          "type": "string",
+          "description": "Remote is the runtime selection name for sessions routed remotely.\nEmpty defaults to \"k8s\".",
+          "default": "k8s"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "HybridConfig selects the local and remote runtime providers used by the hybrid session provider."
+    },
     "Import": {
       "properties": {
         "source": {
@@ -3221,6 +3238,10 @@
           "$ref": "#/$defs/ACPSessionConfig",
           "description": "ACP holds settings for the ACP (Agent Client Protocol) session provider."
         },
+        "hybrid": {
+          "$ref": "#/$defs/HybridConfig",
+          "description": "Hybrid holds backend selection settings for the hybrid session provider."
+        },
         "setup_timeout": {
           "type": "string",
           "description": "SetupTimeout is the per-command/script timeout for session setup and\npre_start commands. Duration string (e.g., \"10s\", \"30s\"). Defaults to \"10s\".",
@@ -3283,7 +3304,7 @@
         },
         "remote_match": {
           "type": "string",
-          "description": "RemoteMatch is a substring pattern for the hybrid provider to route\nsessions to the remote (K8s) backend. Sessions whose names contain\nthis pattern go to K8s; all others stay local (tmux).\nOverridden by the GC_HYBRID_REMOTE_MATCH env var if set."
+          "description": "RemoteMatch is a substring pattern for the hybrid provider to route\nsessions to the remote backend. Sessions whose names contain this\npattern go to the remote runtime; all others stay on the local runtime.\nOverridden by the GC_HYBRID_REMOTE_MATCH env var if set."
         },
         "program_status": {
           "type": "string",
