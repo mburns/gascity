@@ -188,6 +188,92 @@ case "$1" in is-running) echo false ;; *) exit 2 ;; esac
 	}
 }
 
+func TestRuntimeRegistryForCity_HybridUsesConfiguredRuntimes(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ops.log")
+	script := writeRPPScript(t, fmt.Sprintf(`echo "$1" >> %q
+case "$1" in is-running) echo false ;; *) exit 2 ;; esac
+`, marker))
+
+	cfg := &config.City{
+		Runtimes: map[string]config.DiscoveredRuntime{
+			"rex": {Name: "rex", Command: script, PackName: "rex", PackDir: filepath.Dir(script)},
+		},
+		Session: config.SessionConfig{
+			Provider:    "hybrid",
+			Hybrid:      config.HybridConfig{Local: "rex", Remote: "fake"},
+			RemoteMatch: "pc-",
+		},
+	}
+	reg, err := runtimeRegistryForCity(cfg)
+	if err != nil {
+		t.Fatalf("runtimeRegistryForCity: %v", err)
+	}
+	sp, err := reg.New("hybrid", cfg.Session, "city", t.TempDir())
+	if err != nil {
+		t.Fatalf("New(hybrid): %v", err)
+	}
+	assertProviderPkg(t, sp, "hybrid")
+
+	_ = sp.IsRunning("laptop-session")
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("configured local runtime was never invoked: %v", err)
+	}
+	if !strings.Contains(string(data), "is-running") {
+		t.Errorf("ops log = %q, want is-running routed to rex", data)
+	}
+
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	_ = sp.IsRunning("pc-session")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("remote session should not invoke the local rex runtime, got err=%v", err)
+	}
+}
+
+func TestRuntimeRegistryForCity_HybridRejectsHybridBackend(t *testing.T) {
+	cfg := &config.City{Session: config.SessionConfig{
+		Provider: "hybrid",
+		Hybrid:   config.HybridConfig{Local: "hybrid"},
+	}}
+	reg, err := runtimeRegistryForCity(cfg)
+	if err != nil {
+		t.Fatalf("runtimeRegistryForCity: %v", err)
+	}
+	if _, err := reg.New("hybrid", cfg.Session, "city", t.TempDir()); err == nil {
+		t.Fatal("hybrid local runtime set to hybrid should error")
+	}
+}
+
+func TestLoadCityConfig_HybridRuntimeSelection(t *testing.T) {
+	cityDir := t.TempDir()
+	cityToml := `
+[workspace]
+name = "hybrid-city"
+
+[session]
+provider = "hybrid"
+
+[session.hybrid]
+local = "rex"
+remote = "k8s"
+`
+	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(cityToml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadCityConfig(cityDir, io.Discard)
+	if err != nil {
+		t.Fatalf("loadCityConfig: %v", err)
+	}
+	if got := cfg.Session.Hybrid.LocalRuntime(); got != "rex" {
+		t.Errorf("local runtime = %q, want rex", got)
+	}
+	if got := cfg.Session.Hybrid.RemoteRuntime(); got != "k8s" {
+		t.Errorf("remote runtime = %q, want k8s", got)
+	}
+}
+
 func TestRuntimeRegistryForCity_BuiltinCollisionErrors(t *testing.T) {
 	for _, name := range []string{"subprocess", "tmux"} {
 		cfg := &config.City{Runtimes: map[string]config.DiscoveredRuntime{
