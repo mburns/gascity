@@ -27,6 +27,7 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime/guard"
 	sessionhybrid "github.com/gastownhall/gascity/internal/runtime/hybrid"
 	sessionk8s "github.com/gastownhall/gascity/internal/runtime/k8s"
+	"github.com/gastownhall/gascity/internal/runtime/registry"
 	sessiontmux "github.com/gastownhall/gascity/internal/runtime/tmux"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/supervisor"
@@ -1402,10 +1403,21 @@ func k8sPodSecurityFromConfig(cfg config.K8sConfig) sessionk8s.PodSecurityConfig
 	}
 }
 
-// newHybridProvider constructs a composite provider that routes sessions to
-// tmux (local) or k8s (remote) based on session name. The GC_HYBRID_REMOTE_MATCH
-// env var controls which sessions go to k8s. If unset, all sessions route to
-// local tmux.
+// hybridRemoteMatcher returns the session-name predicate for the hybrid
+// provider. The GC_HYBRID_REMOTE_MATCH env var overrides the config value.
+func hybridRemoteMatcher(sc config.SessionConfig) func(string) bool {
+	pattern := sc.RemoteMatch
+	if v := os.Getenv("GC_HYBRID_REMOTE_MATCH"); v != "" {
+		pattern = v
+	}
+	return func(name string) bool {
+		return pattern != "" && strings.Contains(name, pattern)
+	}
+}
+
+// newHybridProvider constructs the built-in hybrid provider: local tmux and
+// remote k8s. Cities with configurable backends use
+// newHybridProviderWithRegistry instead.
 func newHybridProvider(sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
 	// Cut-over: hybrid routes to the seam-backed tmux/k8s providers, so
 	// hybrid-routed sessions flow through the seams like every other path.
@@ -1414,13 +1426,28 @@ func newHybridProvider(sc config.SessionConfig, cityName, cityPath string) (runt
 	if err != nil {
 		return nil, fmt.Errorf("hybrid: k8s backend: %w", err)
 	}
-	pattern := sc.RemoteMatch
-	if v := os.Getenv("GC_HYBRID_REMOTE_MATCH"); v != "" {
-		pattern = v
+	return sessionhybrid.New(local, remote, hybridRemoteMatcher(sc)), nil
+}
+
+// newHybridProviderWithRegistry resolves the configured local and remote
+// runtime selection names through the city registry. This lets hybrid keep
+// existing tmux/k8s defaults while also using pack-declared runtimes such as
+// rex for local sessions.
+func newHybridProviderWithRegistry(reg *registry.Registry, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
+	localName := sc.Hybrid.LocalRuntime()
+	remoteName := sc.Hybrid.RemoteRuntime()
+	if localName == "hybrid" || remoteName == "hybrid" {
+		return nil, fmt.Errorf("hybrid: local and remote runtimes must not be hybrid")
 	}
-	return sessionhybrid.New(local, remote, func(name string) bool {
-		return pattern != "" && strings.Contains(name, pattern)
-	}), nil
+	local, err := reg.New(localName, sc, cityName, cityPath)
+	if err != nil {
+		return nil, fmt.Errorf("hybrid: local runtime %q: %w", localName, err)
+	}
+	remote, err := reg.New(remoteName, sc, cityName, cityPath)
+	if err != nil {
+		return nil, fmt.Errorf("hybrid: remote runtime %q: %w", remoteName, err)
+	}
+	return sessionhybrid.New(local, remote, hybridRemoteMatcher(sc)), nil
 }
 
 func k8sProviderFromSession(cfg config.K8sConfig, cityName string) (runtime.Provider, error) {
