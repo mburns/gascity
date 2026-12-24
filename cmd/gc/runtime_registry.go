@@ -187,7 +187,7 @@ func validatePackRuntimeRegistrations(cfg *config.City) error {
 // resolution so the tmux fallback can never swallow a declared name
 // (RUNTIME-SEL-006).
 func runtimeRegistryForCity(cfg *config.City) (*registry.Registry, error) {
-	if cfg == nil || len(cfg.Runtimes) == 0 {
+	if cfg == nil || (len(cfg.Runtimes) == 0 && cfg.Session.Hybrid.Local == "" && cfg.Session.Hybrid.Remote == "") {
 		return runtimeRegistry, nil
 	}
 	r := runtimeRegistry.Clone()
@@ -205,6 +205,11 @@ func runtimeRegistryForCity(cfg *config.City) (*registry.Registry, error) {
 		})); err != nil {
 			return nil, fmt.Errorf("pack %q: %w", rt.PackName, err)
 		}
+	}
+	if err := r.Replace("hybrid", func(_ string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
+		return newHybridProviderWithRegistry(r, sc, cityName, cityPath)
+	}); err != nil {
+		return nil, err
 	}
 	return r, nil
 }
