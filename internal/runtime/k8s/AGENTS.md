@@ -21,6 +21,14 @@ standalone use intact, but reject it when any UID, GID, or `fsGroup` is
 explicitly configured through TOML or `GC_K8S_*` environment overrides. Do not
 describe those Pods as Restricted-compatible.
 
+## Rigs outside the city
+
+A pod has the city and nothing else of the controller's disk. For a rig whose
+path is outside the city it gets `/workspace/external-rigs/<rig>`, which holds
+the rig's identity and store files only, and the session must have its own
+`work_dir` inside the city. A session that works in the external rig itself is
+refused, because it would start in another directory.
+
 ## Pod informer (controller only)
 
 Five session-pod reads are served from one shared, namespaced pod informer
