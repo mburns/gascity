@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -81,6 +82,38 @@ type PodSecurityConfig struct {
 	FSGroup    *int64
 }
 
+// PodSettings carries the [session.k8s] values from city config. A set
+// GC_K8S_* variable overrides its field, and an empty field takes the
+// provider default.
+type PodSettings struct {
+	Namespace  string
+	Image      string
+	Context    string
+	CPURequest string
+	MemRequest string
+	CPULimit   string
+	MemLimit   string
+	Prebaked   bool
+}
+
+// withEnv applies the GC_K8S_* overrides and the provider defaults.
+func (s PodSettings) withEnv() PodSettings {
+	pick := func(key, configured, def string) string {
+		return envOrDefault(key, cmp.Or(configured, def))
+	}
+	s.Namespace = pick("GC_K8S_NAMESPACE", s.Namespace, "gc")
+	s.Image = pick("GC_K8S_IMAGE", s.Image, "")
+	s.Context = pick("GC_K8S_CONTEXT", s.Context, "")
+	s.CPURequest = pick("GC_K8S_CPU_REQUEST", s.CPURequest, "500m")
+	s.MemRequest = pick("GC_K8S_MEM_REQUEST", s.MemRequest, "1Gi")
+	s.CPULimit = pick("GC_K8S_CPU_LIMIT", s.CPULimit, "2")
+	s.MemLimit = pick("GC_K8S_MEM_LIMIT", s.MemLimit, "4Gi")
+	if v := os.Getenv("GC_K8S_PREBAKED"); v != "" {
+		s.Prebaked = v == "true"
+	}
+	return s
+}
+
 type schedulingFields struct {
 	nodeSelector      map[string]string
 	tolerations       []corev1.Toleration
@@ -106,24 +139,21 @@ type schedulingFields struct {
 // Uses rest.InClusterConfig() when running in a pod, falls back to
 // clientcmd.BuildConfigFromFlags() for local development.
 func NewProvider() (*Provider, error) {
-	return NewProviderWithConfig(PodSecurityConfig{}, nil, nil)
+	return NewProviderWithConfig(PodSettings{}, PodSecurityConfig{}, nil, nil)
 }
 
-// NewProviderWithConfig creates a K8s session provider using optional pod
-// identity values from config and optional, configuration-backed Kubernetes
-// Secret projections. GC_K8S_RUN_AS_USER, GC_K8S_RUN_AS_GROUP, and
-// GC_K8S_FS_GROUP override their corresponding config values when set; the
-// other GC_K8S_* environment settings retain their normal behavior.
-func NewProviderWithConfig(config PodSecurityConfig, secretEnv []runtime.K8sSecretEnv, secretMounts []runtime.K8sSecretMount) (*Provider, error) {
+// NewProviderWithConfig creates a K8s session provider using the city's
+// [session.k8s] settings, optional pod identity values, and optional
+// Kubernetes Secret projections. A set GC_K8S_* variable overrides its
+// corresponding config value.
+func NewProviderWithConfig(settings PodSettings, config PodSecurityConfig, secretEnv []runtime.K8sSecretEnv, secretMounts []runtime.K8sSecretMount) (*Provider, error) {
 	podSecurity, err := resolvePodSecurityConfig(config)
 	if err != nil {
 		return nil, err
 	}
-	namespace := envOrDefault("GC_K8S_NAMESPACE", "gc")
-	image := os.Getenv("GC_K8S_IMAGE")
-	k8sContext := os.Getenv("GC_K8S_CONTEXT")
+	settings = settings.withEnv()
 
-	restConfig, err := buildRESTConfig(k8sContext)
+	restConfig, err := buildRESTConfig(settings.Context)
 	if err != nil {
 		return nil, fmt.Errorf("building K8s config: %w", err)
 	}
@@ -146,21 +176,21 @@ func NewProviderWithConfig(config PodSecurityConfig, secretEnv []runtime.K8sSecr
 	ops := &realK8sOps{
 		clientset:  clientset,
 		restConfig: restConfig,
-		namespace:  namespace,
+		namespace:  settings.Namespace,
 	}
 	p := &Provider{
 		ops:                ops,
-		namespace:          namespace,
-		image:              image,
-		k8sContext:         k8sContext,
+		namespace:          settings.Namespace,
+		image:              settings.Image,
+		k8sContext:         settings.Context,
 		managedServiceHost: managedServiceHost,
 		managedServicePort: managedServicePort,
-		cpuRequest:         envOrDefault("GC_K8S_CPU_REQUEST", "500m"),
-		memRequest:         envOrDefault("GC_K8S_MEM_REQUEST", "1Gi"),
-		cpuLimit:           envOrDefault("GC_K8S_CPU_LIMIT", "2"),
-		memLimit:           envOrDefault("GC_K8S_MEM_LIMIT", "4Gi"),
+		cpuRequest:         settings.CPURequest,
+		memRequest:         settings.MemRequest,
+		cpuLimit:           settings.CPULimit,
+		memLimit:           settings.MemLimit,
 		serviceAccount:     os.Getenv("GC_K8S_SERVICE_ACCOUNT"),
-		prebaked:           os.Getenv("GC_K8S_PREBAKED") == "true",
+		prebaked:           settings.Prebaked,
 		podSecurity:        podSecurity,
 		postStartSettle:    3 * time.Second,
 		stderr:             os.Stderr,
@@ -264,7 +294,7 @@ func newProviderWithOps(ops k8sOps) *Provider {
 // Start creates a new K8s pod running a tmux session with the agent command.
 func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) error {
 	if p.image == "" {
-		return fmt.Errorf("starting session %q: GC_K8S_IMAGE is required", name)
+		return fmt.Errorf("starting session %q: no container image: set [session.k8s] image or GC_K8S_IMAGE", name)
 	}
 	// Template resolution gives every pod session a store root. A managed session
 	// without one came from a start with only partial hints, such as a client
