@@ -896,8 +896,13 @@ func buildPodEnvWithSecretEnv(cfgEnv map[string]string, podWorkDir, managedServi
 		env = append(env, corev1.EnvVar{Name: key, Value: projectedDolt[key]})
 	}
 
-	// Add tmux session env so agent's tmux provider uses the same session.
-	env = append(env, corev1.EnvVar{Name: "GC_TMUX_SESSION", Value: tmuxSession})
+	// Inside the pod the agent's session is this tmux session, whatever
+	// provider the city configures: gc commands there (drain-ack,
+	// drain-check) must not look for it through the controller's provider.
+	env = append(env,
+		corev1.EnvVar{Name: "GC_SESSION", Value: "tmux"},
+		corev1.EnvVar{Name: "GC_TMUX_SESSION", Value: tmuxSession},
+	)
 
 	// CLAUDE_CONFIG_DIR: use dynamic username home if LINUX_USERNAME is set,
 	// otherwise fall back to the baked-in gcagent user.

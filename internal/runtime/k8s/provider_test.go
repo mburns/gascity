@@ -1416,10 +1416,14 @@ func TestBuildPodEnvRemapsVars(t *testing.T) {
 
 	// Controller-only vars should be removed. The pod adapter reprojects the
 	// canonical GC target and derives the BEADS host/port mirror from it.
-	for _, key := range []string{"GC_SESSION", "GC_BEADS", "GC_EVENTS", "GC_K8S_DOLT_HOST", "GC_K8S_DOLT_PORT"} {
+	for _, key := range []string{"GC_BEADS", "GC_EVENTS", "GC_K8S_DOLT_HOST", "GC_K8S_DOLT_PORT"} {
 		if _, exists := envMap[key]; exists {
 			t.Errorf("controller-only var %s should be removed", key)
 		}
+	}
+	// The controller's provider is replaced by the pod's own tmux session.
+	if envMap["GC_SESSION"] != "tmux" {
+		t.Errorf("GC_SESSION = %q, want tmux", envMap["GC_SESSION"])
 	}
 	// Canonical Dolt connection vars should remain present, and local/controller
 	// endpoints should be reprojected to the in-cluster managed service target.

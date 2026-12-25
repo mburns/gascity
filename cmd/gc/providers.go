@@ -92,6 +92,11 @@ func tmuxConfigFromSession(sc config.SessionConfig, cityName, cityPath string) s
 	if socketName == "" {
 		socketName = cityName
 	}
+	// GC_TMUX_SESSION marks a container whose one session runs on tmux's
+	// default server, not on the city's named socket.
+	if os.Getenv("GC_TMUX_SESSION") != "" {
+		socketName = ""
+	}
 	var runtimeDir string
 	if cityPath != "" {
 		runtimeDir = citylayout.RuntimePath(cityPath)
