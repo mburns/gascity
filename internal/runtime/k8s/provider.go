@@ -1400,8 +1400,8 @@ func initCityInPod(ctx context.Context, ops k8sOps, podName, ctrlCity, skipRel s
 		_, _ = ops.execInPod(cleanupCtx, podName, "agent", []string{"rm", "-rf", "/tmp/city-src"}, nil)
 	}()
 
-	// Copy the city directory into the pod, including its current .gc state.
-	if err := copyDirToPodSkipping(ctx, ops, podName, "agent", ctrlCity, "/tmp/city-src", skipRel); err != nil {
+	// Copy the city directory into the pod, without its controller state.
+	if err := copyCityTemplateToPod(ctx, ops, podName, "agent", ctrlCity, "/tmp/city-src", skipRel); err != nil {
 		return err
 	}
 	if err := writePodCityPrefix(ctx, ops, podName, identity); err != nil {
