@@ -982,7 +982,7 @@ func TestStartRequiresImage(t *testing.T) {
 	if err == nil {
 		t.Fatal("Start should fail without image")
 	}
-	if want := "GC_K8S_IMAGE is required"; !contains(err.Error(), want) {
+	if want := "set [session.k8s] image or GC_K8S_IMAGE"; !contains(err.Error(), want) {
 		t.Errorf("error = %q, want containing %q", err, want)
 	}
 }

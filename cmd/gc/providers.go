@@ -1408,6 +1408,21 @@ func k8sPodSecurityFromConfig(cfg config.K8sConfig) sessionk8s.PodSecurityConfig
 	}
 }
 
+// k8sPodSettingsFromConfig returns the client and container settings for
+// generated pods.
+func k8sPodSettingsFromConfig(cfg config.K8sConfig) sessionk8s.PodSettings {
+	return sessionk8s.PodSettings{
+		Namespace:  cfg.Namespace,
+		Image:      cfg.Image,
+		Context:    cfg.Context,
+		CPURequest: cfg.CPURequest,
+		MemRequest: cfg.MemRequest,
+		CPULimit:   cfg.CPULimit,
+		MemLimit:   cfg.MemLimit,
+		Prebaked:   cfg.Prebaked,
+	}
+}
+
 // hybridRemoteMatcher returns the session-name predicate for the hybrid
 // provider. The GC_HYBRID_REMOTE_MATCH env var overrides the config value.
 func hybridRemoteMatcher(sc config.SessionConfig) func(string) bool {
@@ -1457,15 +1472,15 @@ func newHybridProviderWithRegistry(reg *registry.Registry, sc config.SessionConf
 
 func k8sProviderFromSession(cfg config.K8sConfig, cityName string) (runtime.Provider, error) {
 	secretEnv, secretMounts := k8sSecretProjectionFromConfig(cfg)
-	return newSeamBackedK8sProvider(k8sPodSecurityFromConfig(cfg), secretEnv, secretMounts, cityName)
+	return newSeamBackedK8sProvider(k8sPodSettingsFromConfig(cfg), k8sPodSecurityFromConfig(cfg), secretEnv, secretMounts, cityName)
 }
 
 // newSeamBackedK8sProvider keeps provider construction behind the same narrow
 // seam for builtin and hybrid routing, and lets wiring tests verify the exact
-// pod identity, projections and city name passed to the K8s provider without
+// pod settings, identity, projections and city name passed to the K8s provider without
 // creating a cluster client.
-var newSeamBackedK8sProvider = func(podSecurity sessionk8s.PodSecurityConfig, secretEnv []runtime.K8sSecretEnv, secretMounts []runtime.K8sSecretMount, cityName string) (runtime.Provider, error) {
-	return sessionk8s.NewSeamBackedWithConfig(podSecurity, secretEnv, secretMounts, sessionk8s.WithCityName(cityName))
+var newSeamBackedK8sProvider = func(settings sessionk8s.PodSettings, podSecurity sessionk8s.PodSecurityConfig, secretEnv []runtime.K8sSecretEnv, secretMounts []runtime.K8sSecretMount, cityName string) (runtime.Provider, error) {
+	return sessionk8s.NewSeamBackedWithConfig(settings, podSecurity, secretEnv, secretMounts, sessionk8s.WithCityName(cityName))
 }
 
 func k8sSecretProjectionFromConfig(cfg config.K8sConfig) ([]runtime.K8sSecretEnv, []runtime.K8sSecretMount) {
