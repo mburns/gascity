@@ -517,6 +517,42 @@ func TestK8sSecretProjectionChanged(t *testing.T) {
 	}
 }
 
+// A reload keeps the running provider unless something it was built from
+// changed, so a setting missing here is ignored until the next restart.
+func TestSessionProviderRebuildNeeded_K8sPodSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider string
+		change   func(*config.K8sConfig)
+		want     bool
+	}{
+		{"nothing changed", "k8s", func(*config.K8sConfig) {}, false},
+		{"image", "k8s", func(c *config.K8sConfig) { c.Image = "worker:2" }, true},
+		{"image under hybrid", "hybrid", func(c *config.K8sConfig) { c.Image = "worker:2" }, true},
+		{"namespace", "k8s", func(c *config.K8sConfig) { c.Namespace = "agents" }, true},
+		{"memory limit", "k8s", func(c *config.K8sConfig) { c.MemLimit = "24Gi" }, true},
+		{"image under tmux", "tmux", func(c *config.K8sConfig) { c.Image = "worker:2" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldCfg := &config.City{Session: config.SessionConfig{K8s: config.K8sConfig{Image: "worker:1"}}}
+			newCfg := &config.City{Session: oldCfg.Session}
+			tc.change(&newCfg.Session.K8s)
+			if got := sessionProviderRebuildNeeded(oldCfg, newCfg, tc.provider, tc.provider); got != tc.want {
+				t.Fatalf("sessionProviderRebuildNeeded = %v, want %v", got, tc.want)
+			}
+			old := sessionLegs{base: runtime.NewFake()}
+			if carried := carriedSessionLegs(old, oldCfg, newCfg, tc.provider, tc.provider).base != nil; carried == tc.want {
+				t.Errorf("running base carried = %v, want %v", carried, !tc.want)
+			}
+			if tc.want {
+				if got := providerSwapSummaryFor(oldCfg, newCfg, tc.provider, tc.provider, false); !strings.Contains(got, "pod settings") {
+					t.Errorf("summary = %q, want it to name the pod settings", got)
+				}
+			}
+		})
+	}
+}
+
 func TestK8sPodIdentityChanged(t *testing.T) {
 	city := func(runAsUser, runAsGroup, fsGroup *int64) *config.City {
 		return &config.City{Session: config.SessionConfig{K8s: config.K8sConfig{RunAsUser: runAsUser, RunAsGroup: runAsGroup, FSGroup: fsGroup}}}
@@ -560,10 +596,17 @@ func TestK8sSecretProjectionReachesBuiltinAndHybridProviders(t *testing.T) {
 
 	wantEnv := []runtime.K8sSecretEnv{{Name: "SERVICE_TOKEN", Secret: "service-auth", Key: "token"}}
 	wantMounts := []runtime.K8sSecretMount{{Secret: "service-files", MountPath: "/run/service"}}
+	wantSettings := sessionk8s.PodSettings{
+		Namespace: "agents", Image: "registry.example/worker:1", Context: "lab",
+		CPURequest: "250m", MemRequest: "512Mi", CPULimit: "3", MemLimit: "6Gi", Prebaked: true,
+	}
 	var calls int
 	runAsUser, runAsGroup, fsGroup := int64(12345), int64(2000), int64(1001)
-	newSeamBackedK8sProvider = func(podSecurity sessionk8s.PodSecurityConfig, env []runtime.K8sSecretEnv, mounts []runtime.K8sSecretMount, cityName string) (runtime.Provider, error) {
+	newSeamBackedK8sProvider = func(settings sessionk8s.PodSettings, podSecurity sessionk8s.PodSecurityConfig, env []runtime.K8sSecretEnv, mounts []runtime.K8sSecretMount, cityName string) (runtime.Provider, error) {
 		calls++
+		if settings != wantSettings {
+			t.Errorf("K8s constructor call %d settings = %+v, want %+v", calls, settings, wantSettings)
+		}
 		if podSecurity.RunAsUser == nil || *podSecurity.RunAsUser != runAsUser ||
 			podSecurity.RunAsGroup == nil || *podSecurity.RunAsGroup != runAsGroup ||
 			podSecurity.FSGroup == nil || *podSecurity.FSGroup != fsGroup {
@@ -582,6 +625,8 @@ func TestK8sSecretProjectionReachesBuiltinAndHybridProviders(t *testing.T) {
 	}
 
 	sc := config.SessionConfig{RemoteMatch: "remote", K8s: config.K8sConfig{
+		Namespace: "agents", Image: "registry.example/worker:1", Context: "lab",
+		CPURequest: "250m", MemRequest: "512Mi", CPULimit: "3", MemLimit: "6Gi", Prebaked: true,
 		SecretEnv:    []config.K8sSecretEnv{{Name: "SERVICE_TOKEN", Secret: "service-auth", Key: "token"}},
 		SecretMounts: []config.K8sSecretMount{{Secret: "service-files", MountPath: "/run/service"}},
 		RunAsUser:    &runAsUser,

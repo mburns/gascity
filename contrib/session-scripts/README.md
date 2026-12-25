@@ -118,8 +118,9 @@ gc start my-city
 
 See [`contrib/k8s/`](../k8s/) for the K8s manifests, Dockerfiles and an
 example city, and [`gc-controller-k8s`](gc-controller-k8s) for deploying the
-controller as a pod. The native provider reads cluster settings from
-`GC_K8S_*` environment variables in the controller's environment:
+controller as a pod. The native provider reads the city's `[session.k8s]`
+settings. `GC_K8S_*` environment variables in the controller's environment
+override them, and some settings exist only as variables:
 `GC_K8S_NAMESPACE` (default `gc`), `GC_K8S_IMAGE` (required to start a
 session), `GC_K8S_CONTEXT`, `GC_K8S_SERVICE_ACCOUNT`, `GC_K8S_PREBAKED`, the
 resources `GC_K8S_CPU_REQUEST` (default `500m`), `GC_K8S_MEM_REQUEST` (`1Gi`),

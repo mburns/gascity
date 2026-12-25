@@ -1872,6 +1872,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`[session.k8s]` settings in `city.toml` take effect.** Namespace, image,
+  context, resources and `prebaked` were documented but read only from
+  `GC_K8S_*` variables, which still override them. Changing one now replaces the
+  running provider on reload, which stops its sessions, as a change to the
+  Secret projections already does. **Check `[session.k8s]` for old values before
+  you upgrade:** they were ignored until now.
+
 - **`gc bd` reads the `--assignee`, `--set-metadata` and `--metadata` values
   bd's command parses wherever they are written.** bd's command parses flags
   written before the verb as well as after it, so `gc bd --assignee cairn/

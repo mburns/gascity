@@ -28,14 +28,14 @@ var (
 
 // NewSeamBacked constructs a k8s provider served through the seams.
 func NewSeamBacked(opts ...Option) (runtime.Provider, error) {
-	return NewSeamBackedWithConfig(PodSecurityConfig{}, nil, nil, opts...)
+	return NewSeamBackedWithConfig(PodSettings{}, PodSecurityConfig{}, nil, nil, opts...)
 }
 
-// NewSeamBackedWithConfig constructs a seam-backed K8s provider with optional
-// pod-level UID, GID, and fsGroup values and the city's configured Secret
+// NewSeamBackedWithConfig constructs a seam-backed K8s provider with the pod
+// settings, optional pod-level UID, GID, and fsGroup values, and Secret
 // projections from the city session config.
-func NewSeamBackedWithConfig(config PodSecurityConfig, secretEnv []runtime.K8sSecretEnv, secretMounts []runtime.K8sSecretMount, opts ...Option) (runtime.Provider, error) {
-	raw, err := NewProviderWithConfig(config, secretEnv, secretMounts)
+func NewSeamBackedWithConfig(settings PodSettings, config PodSecurityConfig, secretEnv []runtime.K8sSecretEnv, secretMounts []runtime.K8sSecretMount, opts ...Option) (runtime.Provider, error) {
+	raw, err := NewProviderWithConfig(settings, config, secretEnv, secretMounts)
 	if err != nil {
 		return nil, err
 	}
