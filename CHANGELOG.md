@@ -1878,6 +1878,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running provider on reload, which stops its sessions, as a change to the
   Secret projections already does. **Check `[session.k8s]` for old values before
   you upgrade:** they were ignored until now.
+- **A pod start no longer uploads `.gc`, `.beads` or `.dolt-backup`.** The pod
+  discarded or never read them, and in a long-lived city they run to gigabytes,
+  which could outlast the start timeout.
 
 - **`gc bd` reads the `--assignee`, `--set-metadata` and `--metadata` values
   bd's command parses wherever they are written.** bd's command parses flags

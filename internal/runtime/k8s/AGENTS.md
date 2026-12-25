@@ -28,6 +28,14 @@ wins. The provider captures its settings when it is built, so a new field must
 also reach `k8sPodSettingsFromConfig` in `cmd/gc`. The reload check compares
 that struct, and a field it does not carry is ignored until the controller
 restarts.
+## What a pod start uploads
+
+A pod start streams the whole city through `pods/exec`, from wherever the
+controller runs, so its size decides whether the start beats
+`[session] startup_timeout`. Never stage controller state: `cityTemplateState`
+leaves out `.gc`, any `.beads` and `.dolt-backup`. Keep it to state that Gas City
+itself writes and that a pod never reads; `gc init --from` already discards the
+first two.
 
 ## Pod informer (controller only)
 
