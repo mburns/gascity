@@ -1507,10 +1507,17 @@ func buildPodRigProjection(ctrlCity string, cfg runtime.Config) (*podRigProjecti
 	}
 	podRigRoot := filepath.Clean(filepath.Join(podWorkspaceRoot, rel))
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.HasPrefix(podRigRoot, podWorkspaceRoot+"/") {
-		// K8s workers only mount the controller City at /workspace. An external
-		// rig root cannot be projected into that namespace, so fail closed rather
-		// than start with GC_RIG_ROOT pointing at a different directory.
-		return nil, fmt.Errorf("rig path %q is outside controller City %q and cannot be mapped under /workspace", requestedRigRoot, ctrlCity)
+		// K8s workers only mount the controller City at /workspace. A session
+		// that works in the external rig itself would start in a different
+		// directory, so fail closed. One with its own work dir inside the City
+		// needs only the rig's identity and store, which have their own root.
+		if _, ok := relativeCityWorkDir(ctrlCity, cfg.WorkDir); !ok {
+			return nil, fmt.Errorf("rig path %q is outside controller City %q and cannot be mapped under /workspace; give the agent a work_dir inside the City", requestedRigRoot, ctrlCity)
+		}
+		if rigName != filepath.Base(rigName) || rigName == ".." || rigName == "." {
+			return nil, fmt.Errorf("rig name %q cannot name a pod directory", rigName)
+		}
+		podRigRoot = podExternalRigsRoot + "/" + rigName
 	}
 	suspension, err := suspensionstate.Load(fsys.OSFS{}, ctrlCity)
 	if err != nil {
