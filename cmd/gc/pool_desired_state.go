@@ -1316,6 +1316,11 @@ func newNestedCapLimits(cfg *config.City) nestedCapLimits {
 // nestedCapAgentRigName distinguishes no rig cap ("", false), a resolved rig
 // (name, false), and an explicitly rig-scoped agent with no matching rig ("", true).
 func nestedCapAgentRigName(agent *config.Agent, rigs []config.Rig) (string, bool) {
+	// The rig's control dispatcher runs gc's own loop, not agent work. Counted
+	// against a rig cap of 1 it would starve the worker whose step it waits on.
+	if config.IsDeterministicControlDispatcher(agent) {
+		return "", false
+	}
 	if rigName := agentRigScopeName(agent, rigs); rigName != "" {
 		return rigName, false
 	}
