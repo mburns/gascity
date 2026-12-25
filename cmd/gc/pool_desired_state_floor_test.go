@@ -478,6 +478,31 @@ func TestApplyNestedCaps_PathShapedAgentDirHonorsRigCap(t *testing.T) {
 	}
 }
 
+func TestApplyNestedCaps_ControlDispatcherLeavesRigCapToWorkers(t *testing.T) {
+	rigMax := 1
+	dispatcher := poolAgent(config.ControlDispatcherAgentName, "rig", intPtr(1), 0)
+	dispatcher.Provider = ""
+	dispatcher.StartCommand = config.ControlDispatcherStartCommandFor("rig/" + config.ControlDispatcherAgentName)
+	cfg := &config.City{
+		Rigs:   []config.Rig{{Name: "rig", Path: "/tmp/rig", MaxActiveSessions: &rigMax}},
+		Agents: []config.Agent{dispatcher, poolAgent("claude", "rig", nil, 0), poolAgent("codex", "rig", nil, 0)},
+	}
+
+	// The dispatcher is already running when the worker's step becomes ready.
+	counts := poolDesiredRequestCounts(applyNestedCaps(cfg, []SessionRequest{
+		{Template: "rig/" + config.ControlDispatcherAgentName, Tier: "resume", SessionBeadID: "dispatcher-1"},
+		{Template: "rig/claude", Tier: "new", WorkBeadID: "work-1"},
+		{Template: "rig/codex", Tier: "new", WorkBeadID: "work-2"},
+	}, nil, nil))
+
+	if counts["rig/"+config.ControlDispatcherAgentName] != 1 {
+		t.Errorf("request counts = %#v, want the dispatcher kept", counts)
+	}
+	if got := counts["rig/claude"] + counts["rig/codex"]; got != 1 {
+		t.Errorf("request counts = %#v, want exactly one worker under the rig cap", counts)
+	}
+}
+
 func poolDesiredRequestCounts(states []PoolDesiredState) map[string]int {
 	counts := make(map[string]int, len(states))
 	for _, state := range states {
