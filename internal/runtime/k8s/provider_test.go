@@ -3641,6 +3641,67 @@ path = "../outside"
 	}
 }
 
+func TestExternalRigWithOwnWorkDirMapsToOnePodRoot(t *testing.T) {
+	base := t.TempDir()
+	cityPath := filepath.Join(base, "city")
+	rigPath := filepath.Join(base, "rigs", "frontend")
+	if err := os.MkdirAll(cityPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cityPath, "city.toml"), []byte("[[rigs]]\nname = \"frontend\"\npath = \""+filepath.ToSlash(rigPath)+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runtime.Config{
+		WorkDir: filepath.Join(cityPath, "pods", "frontend"),
+		Env: map[string]string{
+			"GC_CITY":             cityPath,
+			"GC_RIG":              "frontend",
+			"GC_RIG_ROOT":         rigPath,
+			"GC_STORE_ROOT":       rigPath,
+			"GC_BEADS_SCOPE_ROOT": rigPath,
+			"BEADS_DIR":           filepath.Join(rigPath, ".beads"),
+			"GT_ROOT":             cityPath,
+		},
+	}
+
+	projection, err := buildPodRigProjection(cityPath, cfg)
+	if err != nil {
+		t.Fatalf("buildPodRigProjection: %v", err)
+	}
+	const podRig = "/workspace/external-rigs/frontend"
+	if projection.binding.Path != podRig {
+		t.Errorf("binding path = %q, want %q", projection.binding.Path, podRig)
+	}
+	if got := projectedPodStoreRoot(cfg, projectedPodWorkDir(cfg)); got != podRig {
+		t.Errorf("store root = %q, want %q", got, podRig)
+	}
+	env, err := buildPodEnv(cfg.Env, projectedPodWorkDir(cfg), podManagedDoltHost, podManagedDoltPort)
+	if err != nil {
+		t.Fatalf("buildPodEnv: %v", err)
+	}
+	got := map[string]string{}
+	for _, v := range env {
+		got[v.Name] = v.Value
+	}
+	for key, want := range map[string]string{
+		"GC_RIG_ROOT":         podRig,
+		"GC_STORE_ROOT":       podRig,
+		"GC_BEADS_SCOPE_ROOT": podRig,
+		"BEADS_DIR":           podRig + "/.beads",
+		"GT_ROOT":             "/workspace",
+	} {
+		if got[key] != want {
+			t.Errorf("%s = %q, want %q", key, got[key], want)
+		}
+	}
+
+	// Working in the external rig itself still has no pod directory.
+	cfg.WorkDir = rigPath
+	if _, err := buildPodRigProjection(cityPath, cfg); err == nil || !strings.Contains(err.Error(), "outside controller City") {
+		t.Errorf("work dir in the external rig: error = %v, want unmapped rig path error", err)
+	}
+}
+
 func TestBuildPodRigProjectionRejectsGCPathThatDoesNotMatchConfiguredRig(t *testing.T) {
 	cityPath := t.TempDir()
 	if err := os.WriteFile(filepath.Join(cityPath, "city.toml"), []byte(`[[rigs]]
