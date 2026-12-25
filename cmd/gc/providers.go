@@ -513,8 +513,10 @@ func beadUsesACPTransport(bead beads.Bead, cfg *config.City) bool {
 	}
 	templateName := strings.TrimSpace(bead.Metadata["template"])
 	if cfg != nil {
+		agentSelectsTransport := false
 		if agentCfg, ok := resolveAgentIdentity(cfg, templateName, currentRigContext(cfg)); ok {
-			if strings.TrimSpace(agentCfg.Session) != "" && agentSessionCreateTransport(cfg, agentCfg) == "acp" {
+			agentSelectsTransport = strings.TrimSpace(agentCfg.Session) != ""
+			if agentSelectsTransport && agentSessionCreateTransport(cfg, agentCfg) == "acp" {
 				return true
 			}
 			if strings.TrimSpace(bead.Metadata["command"]) == "" &&
@@ -539,7 +541,7 @@ func beadUsesACPTransport(bead beads.Bead, cfg *config.City) bool {
 				return true
 			}
 		}
-		if strings.TrimSpace(bead.Metadata["command"]) == "" &&
+		if !agentSelectsTransport && strings.TrimSpace(bead.Metadata["command"]) == "" &&
 			strings.TrimSpace(bead.Metadata["pending_create_claim"]) == "true" {
 			return providerLegacyDefaultsToACP(cfg, providerName)
 		}
@@ -554,8 +556,12 @@ func infoUsesACPTransport(info session.Info, cfg *config.City) bool {
 	providerName := strings.TrimSpace(info.Provider)
 	templateName := strings.TrimSpace(info.Template)
 	if cfg != nil {
+		// An agent's explicit session transport outranks its provider's
+		// default: a pending create has no stored command to prove either.
+		agentSelectsTransport := false
 		if agentCfg, ok := resolveAgentIdentity(cfg, templateName, currentRigContext(cfg)); ok {
-			if strings.TrimSpace(agentCfg.Session) != "" && agentSessionCreateTransport(cfg, agentCfg) == "acp" {
+			agentSelectsTransport = strings.TrimSpace(agentCfg.Session) != ""
+			if agentSelectsTransport && agentSessionCreateTransport(cfg, agentCfg) == "acp" {
 				return true
 			}
 			if strings.TrimSpace(info.Command) == "" &&
@@ -580,7 +586,7 @@ func infoUsesACPTransport(info session.Info, cfg *config.City) bool {
 				return true
 			}
 		}
-		if strings.TrimSpace(info.Command) == "" &&
+		if !agentSelectsTransport && strings.TrimSpace(info.Command) == "" &&
 			info.PendingCreateClaim {
 			return providerLegacyDefaultsToACP(cfg, providerName)
 		}

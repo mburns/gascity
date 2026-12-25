@@ -516,6 +516,53 @@ func TestConfiguredACPRouteNames_IncludeLegacyObservedACPProviderSessionsWithout
 	}
 }
 
+// A pending create records neither a command nor a transport, so only the
+// agent's config can say which transport it starts on.
+func TestConfiguredACPRouteNames_PendingCreateHonorsAgentTransport(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		session string
+		want    int
+	}{
+		{name: "explicit tmux", session: "tmux", want: 0},
+		{name: "provider default", session: "", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.City{
+				Workspace: config.Workspace{Name: "test-city"},
+				Agents:    []config.Agent{{Name: "worker", Provider: "opencode", Session: tc.session}},
+				Providers: map[string]config.ProviderSpec{
+					"opencode": {
+						Command:     "/bin/echo",
+						PathCheck:   "true",
+						SupportsACP: boolPtr(true),
+						ACPCommand:  "/bin/echo",
+						ACPArgs:     []string{"acp"},
+					},
+				},
+			}
+			bead := beads.Bead{
+				Type:   sessionBeadType,
+				Labels: []string{sessionBeadLabel},
+				Metadata: map[string]string{
+					"template":             "worker",
+					"provider":             "opencode",
+					"pending_create_claim": "true",
+					"session_name":         "worker-ga-1",
+				},
+			}
+
+			got := configuredACPRouteNames(newSessionBeadSnapshot([]beads.Bead{bead}), "test-city", cfg)
+			if len(got) != tc.want {
+				t.Fatalf("configuredACPRouteNames() = %v, want %d route(s)", got, tc.want)
+			}
+			if raw := beadUsesACPTransport(bead, cfg); raw != (tc.want == 1) {
+				t.Fatalf("beadUsesACPTransport() = %v, want %v", raw, tc.want == 1)
+			}
+		})
+	}
+}
+
 func TestConfiguredACPRouteNames_IncludeLegacyObservedCustomACPProviderSessionsWithoutTransportMetadata(t *testing.T) {
 	cfg := &config.City{
 		Workspace: config.Workspace{Name: "test-city"},
