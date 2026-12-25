@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strings"
+
+	"github.com/gastownhall/gascity/internal/config"
 )
 
 func applyT3BridgeRuntimeConfig(tp TemplateParams, env map[string]string) {
@@ -102,11 +104,16 @@ func templateParamsUseT3Bridge(tp TemplateParams) bool {
 	return false
 }
 
+// effectiveSessionProvider returns the provider that runs an agent's session.
+// A "tmux" override selects the CLI transport, not a place to run: the city's
+// provider still hosts the session, so it wins when one is configured.
 func effectiveSessionProvider(sessionOverride, citySessionProvider string) string {
-	if strings.TrimSpace(sessionOverride) != "" {
-		return strings.TrimSpace(sessionOverride)
+	override := strings.TrimSpace(sessionOverride)
+	cityProvider := strings.TrimSpace(citySessionProvider)
+	if override == "" || (override == config.SessionTransportTmux && cityProvider != "") {
+		return cityProvider
 	}
-	return strings.TrimSpace(citySessionProvider)
+	return override
 }
 
 func t3BridgeStartupEnvelopeModel(provider string, tp TemplateParams) string {
