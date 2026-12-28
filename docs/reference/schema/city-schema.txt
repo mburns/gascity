@@ -2079,6 +2079,10 @@
           "description": "MemLimit is the pod memory limit. Default: \"4Gi\".",
           "default": "4Gi"
         },
+        "scratch_memory": {
+          "type": "string",
+          "description": "ScratchMemory, such as \"12Gi\", keeps the pod's workspace, its copy of the\ncity and /tmp in memory, each up to this size, so that builds and tests do\nnot write to the node's disk. What they hold counts toward mem_limit. When\nunset, they are on the node's disk."
+        },
         "prebaked": {
           "type": "boolean",
           "description": "Prebaked skips init container staging and EmptyDir volumes when true.\nUse with images built by `gc build-image` that have city content baked in."
