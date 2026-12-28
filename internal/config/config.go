@@ -2228,6 +2228,11 @@ type K8sConfig struct {
 	CPULimit string `toml:"cpu_limit,omitempty" jsonschema:"default=2"`
 	// MemLimit is the pod memory limit. Default: "4Gi".
 	MemLimit string `toml:"mem_limit,omitempty" jsonschema:"default=4Gi"`
+	// ScratchMemory, such as "12Gi", keeps the pod's workspace, its copy of the
+	// city and /tmp in memory, each up to this size, so that builds and tests do
+	// not write to the node's disk. What they hold counts toward mem_limit. When
+	// unset, they are on the node's disk.
+	ScratchMemory string `toml:"scratch_memory,omitempty"`
 	// Prebaked skips init container staging and EmptyDir volumes when true.
 	// Use with images built by `gc build-image` that have city content baked in.
 	Prebaked bool `toml:"prebaked,omitempty"`
