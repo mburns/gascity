@@ -1290,6 +1290,63 @@ func TestWorkspaceVolumeMountsAtRoot(t *testing.T) {
 	}
 }
 
+func TestScratchMemory(t *testing.T) {
+	// The city differs from the work dir, so the pod has every scratch volume.
+	cfg := runtime.Config{
+		Command: "claude",
+		WorkDir: "/city/demo-rig",
+		Env:     map[string]string{"GC_AGENT": "test/agent", "GC_CITY": "/city"},
+	}
+	volumesOf := func(t *testing.T, size string) map[string]*corev1.EmptyDirVolumeSource {
+		t.Helper()
+		p := newProviderWithOps(newFakeK8sOps())
+		p.scratchMemory = size
+		pod, err := buildPod("gc-test-agent", cfg, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]*corev1.EmptyDirVolumeSource{}
+		for _, v := range pod.Spec.Volumes {
+			if v.EmptyDir != nil {
+				found[v.Name] = v.EmptyDir
+			}
+		}
+		return found
+	}
+
+	t.Run("set", func(t *testing.T) {
+		volumes := volumesOf(t, "12Gi")
+		for _, name := range []string{"ws", "city", "tmp"} {
+			v := volumes[name]
+			if v == nil {
+				t.Errorf("no %s volume", name)
+				continue
+			}
+			if v.Medium != corev1.StorageMediumMemory || v.SizeLimit == nil || v.SizeLimit.String() != "12Gi" {
+				t.Errorf("%s = %+v, want 12Gi of memory", name, v)
+			}
+		}
+	})
+	t.Run("unset stays on disk", func(t *testing.T) {
+		volumes := volumesOf(t, "")
+		if volumes["tmp"] != nil {
+			t.Error("a /tmp volume without scratch_memory")
+		}
+		for name, v := range volumes {
+			if v.Medium != corev1.StorageMediumDefault {
+				t.Errorf("%s medium = %q, want the node's disk", name, v.Medium)
+			}
+		}
+	})
+	t.Run("invalid", func(t *testing.T) {
+		p := newProviderWithOps(newFakeK8sOps())
+		p.scratchMemory = "lots"
+		if _, err := buildPod("gc-test-agent", cfg, p); err == nil {
+			t.Error("no error for an invalid size")
+		}
+	})
+}
+
 func mustBuildPodEnv(t *testing.T, cfgEnv map[string]string, podWorkDir, managedServiceHost, managedServicePort string) []corev1.EnvVar {
 	t.Helper()
 	env, err := buildPodEnv(cfgEnv, podWorkDir, managedServiceHost, managedServicePort)

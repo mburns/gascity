@@ -57,6 +57,7 @@ type Provider struct {
 	memRequest         string
 	cpuLimit           string
 	memLimit           string
+	scratchMemory      string              // size of each in-memory scratch volume; empty is node disk
 	serviceAccount     string              // pod service account name (GC_K8S_SERVICE_ACCOUNT)
 	prebaked           bool                // skip staging + init container for prebaked images
 	podSecurity        PodSecurityConfig   // optional pod-level UID/GID/fsGroup
@@ -88,14 +89,15 @@ type PodSecurityConfig struct {
 // GC_K8S_* variable overrides its field, and an empty field takes the
 // provider default.
 type PodSettings struct {
-	Namespace  string
-	Image      string
-	Context    string
-	CPURequest string
-	MemRequest string
-	CPULimit   string
-	MemLimit   string
-	Prebaked   bool
+	Namespace     string
+	Image         string
+	Context       string
+	CPURequest    string
+	MemRequest    string
+	CPULimit      string
+	MemLimit      string
+	ScratchMemory string
+	Prebaked      bool
 }
 
 // withEnv applies the GC_K8S_* overrides and the provider defaults.
@@ -110,6 +112,7 @@ func (s PodSettings) withEnv() PodSettings {
 	s.MemRequest = pick("GC_K8S_MEM_REQUEST", s.MemRequest, "1Gi")
 	s.CPULimit = pick("GC_K8S_CPU_LIMIT", s.CPULimit, "2")
 	s.MemLimit = pick("GC_K8S_MEM_LIMIT", s.MemLimit, "4Gi")
+	s.ScratchMemory = pick("GC_K8S_SCRATCH_MEMORY", s.ScratchMemory, "")
 	if v := os.Getenv("GC_K8S_PREBAKED"); v != "" {
 		s.Prebaked = v == "true"
 	}
@@ -131,6 +134,7 @@ type schedulingFields struct {
 //   - GC_K8S_SERVICE_ACCOUNT — pod service account name (default: namespace default)
 //   - GC_K8S_CPU_REQUEST, GC_K8S_MEM_REQUEST — resource requests
 //   - GC_K8S_CPU_LIMIT, GC_K8S_MEM_LIMIT — resource limits
+//   - GC_K8S_SCRATCH_MEMORY — keep the workspace, city copy and /tmp in memory, up to this size each
 //   - GC_K8S_RUN_AS_USER, GC_K8S_RUN_AS_GROUP, GC_K8S_FS_GROUP — optional pod identity overrides
 //
 // The in-cluster Dolt service alias defaults to the provider defaults
@@ -191,6 +195,7 @@ func NewProviderWithConfig(settings PodSettings, config PodSecurityConfig, secre
 		memRequest:         settings.MemRequest,
 		cpuLimit:           settings.CPULimit,
 		memLimit:           settings.MemLimit,
+		scratchMemory:      settings.ScratchMemory,
 		serviceAccount:     os.Getenv("GC_K8S_SERVICE_ACCOUNT"),
 		prebaked:           settings.Prebaked,
 		podSecurity:        podSecurity,

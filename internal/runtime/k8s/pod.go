@@ -608,13 +608,24 @@ func buildPod(name string, cfg runtime.Config, p *Provider) (*corev1.Pod, error)
 	// When prebaked, skip the ws EmptyDir — it would shadow baked image content.
 	var mainVolMounts []corev1.VolumeMount
 	var volumes []corev1.Volume
+	scratch, err := scratchVolumeSource(p.scratchMemory)
+	if err != nil {
+		return nil, err
+	}
+	if p.scratchMemory != "" {
+		// Builds and tests also write their temporary files here.
+		mainVolMounts = append(mainVolMounts, corev1.VolumeMount{
+			Name: "tmp", MountPath: "/tmp",
+		})
+		volumes = append(volumes, corev1.Volume{Name: "tmp", VolumeSource: scratch})
+	}
 
 	if !p.prebaked {
 		mainVolMounts = append(mainVolMounts, corev1.VolumeMount{
 			Name: "ws", MountPath: "/workspace",
 		})
 		volumes = append(volumes, corev1.Volume{
-			Name: "ws", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			Name: "ws", VolumeSource: scratch,
 		})
 	}
 
@@ -648,7 +659,7 @@ func buildPod(name string, cfg runtime.Config, p *Provider) (*corev1.Pod, error)
 		})
 		volumes = append(volumes, corev1.Volume{
 			Name:         "city",
-			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			VolumeSource: scratch,
 		})
 	}
 
@@ -1039,6 +1050,21 @@ func buildResources(p *Provider) (corev1.ResourceRequirements, error) {
 		}
 	}
 	return req, nil
+}
+
+// scratchVolumeSource returns the source of a volume that lives as long as the
+// pod: in memory up to size, or on the node's disk when size is empty.
+func scratchVolumeSource(size string) (corev1.VolumeSource, error) {
+	if size == "" {
+		return corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}, nil
+	}
+	limit, err := resource.ParseQuantity(size)
+	if err != nil {
+		return corev1.VolumeSource{}, fmt.Errorf("parsing GC_K8S_SCRATCH_MEMORY %q: %w", size, err)
+	}
+	return corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+		Medium: corev1.StorageMediumMemory, SizeLimit: &limit,
+	}}, nil
 }
 
 func boolPtr(b bool) *bool { return &b }
