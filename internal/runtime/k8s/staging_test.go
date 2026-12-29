@@ -610,8 +610,8 @@ func TestInitCityInPodSkipsSuccessfullyStagedNestedWorkDir(t *testing.T) {
 
 func TestInitCityInPodOmitsControllerState(t *testing.T) {
 	city := t.TempDir()
-	kept := []string{"city.toml", "agents/k3s/agent.toml", ".gcignore", "docs/.gc/note.md"}
-	omitted := []string{".gc/events.jsonl", ".gc/tools/bin/tool", ".beads/metadata.json", "rigs/team/.beads/db", ".dolt-backup/hq/manifest"}
+	kept := []string{"city.toml", "agents/k3s/agent.toml", ".gcignore", "docs/.gc/note.md", "packs/laptop/pack.toml", ".opencode/package.json"}
+	omitted := []string{".gc/events.jsonl", ".gc/tools/bin/tool", ".beads/metadata.json", "rigs/team/.beads/db", ".dolt-backup/hq/manifest", "laptop/team/worker/main.go", ".opencode/node_modules/tool/bin"}
 	for _, name := range append(append([]string{}, kept...), omitted...) {
 		file := filepath.Join(city, name)
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {

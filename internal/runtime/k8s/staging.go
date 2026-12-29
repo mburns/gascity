@@ -260,10 +260,17 @@ func copyCityTemplateToPod(ctx context.Context, ops k8sOps, podName, container, 
 
 // cityTemplateState reports whether rel is controller-local state: the
 // top-level .gc and any .beads, which `gc init --from` discards on arrival,
-// and the city's local Dolt backups. Together they can run to gigabytes and
-// outlast the start timeout on a slow link.
+// the city's local Dolt backups, the checkouts in laptop/ of workers that run
+// beside the controller, and any node_modules, whose binaries are built for the
+// controller's platform. Together they can run to gigabytes and outlast the
+// start timeout on a slow link.
 func cityTemplateState(rel string) bool {
-	return rel == ".gc" || rel == ".dolt-backup" || filepath.Base(rel) == ".beads"
+	switch rel {
+	case ".gc", ".dolt-backup", "laptop":
+		return true
+	}
+	base := filepath.Base(rel)
+	return base == ".beads" || base == "node_modules"
 }
 
 // copyDirToPodInternal reports copied=true only when srcDir was a directory
