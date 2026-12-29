@@ -1872,6 +1872,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An agent with `session = "tmux"` can run in a pod.** The setting chooses how
+  gc drives the agent, but it was also read as where to run it, so a `k8s` or
+  `hybrid` city refused the start. A pending session of such an agent was also
+  routed to ACP when its provider supports it.
+
 - **`gc bd` reads the `--assignee`, `--set-metadata` and `--metadata` values
   bd's command parses wherever they are written.** bd's command parses flags
   written before the verb as well as after it, so `gc bd --assignee cairn/
