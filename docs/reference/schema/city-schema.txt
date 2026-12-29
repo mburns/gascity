@@ -2100,6 +2100,13 @@
           "type": "string",
           "description": "ScratchMemory, such as \"12Gi\", keeps the pod's workspace, its copy of the\ncity and /tmp in memory, each up to this size, so that builds and tests do\nnot write to the node's disk. What they hold counts toward mem_limit. When\nunset, they are on the node's disk."
         },
+        "stage_exclude": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "StageExclude names city content to leave out of agent pods, on top of the\ncontroller state that is never copied. The whole city is uploaded at every\npod start, so exclude what agents in pods do not use. As in a gitignore\nfile, a name without a slash matches at any depth (\"node_modules\") and one\nwith a slash is a path from the city root (\"/laptop\"). Wildcards are not\nsupported."
+        },
         "prebaked": {
           "type": "boolean",
           "description": "Prebaked skips init container staging and EmptyDir volumes when true.\nUse with images built by `gc build-image` that have city content baked in."

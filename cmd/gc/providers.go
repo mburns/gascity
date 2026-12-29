@@ -1426,6 +1426,7 @@ func k8sPodSettingsFromConfig(cfg config.K8sConfig) sessionk8s.PodSettings {
 		CPULimit:      cfg.CPULimit,
 		MemLimit:      cfg.MemLimit,
 		ScratchMemory: cfg.ScratchMemory,
+		StageExclude:  cfg.StageExclude,
 		Prebaked:      cfg.Prebaked,
 	}
 }
@@ -1458,14 +1459,11 @@ func newHybridProvider(sc config.SessionConfig, cityName, cityPath string) (runt
 
 // newHybridProviderWithRegistry resolves the configured local and remote
 // runtime selection names through the city registry. This lets hybrid keep
-// existing tmux/k8s defaults while also using pack-declared runtimes such as
-// rex for local sessions.
+// existing tmux/k8s defaults while also using pack-declared runtimes for either
+// side. runtimeRegistryForCity has already checked that both names resolve.
 func newHybridProviderWithRegistry(reg *registry.Registry, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
 	localName := sc.Hybrid.LocalRuntime()
 	remoteName := sc.Hybrid.RemoteRuntime()
-	if localName == "hybrid" || remoteName == "hybrid" {
-		return nil, fmt.Errorf("hybrid: local and remote runtimes must not be hybrid")
-	}
 	local, err := reg.New(localName, sc, cityName, cityPath)
 	if err != nil {
 		return nil, fmt.Errorf("hybrid: local runtime %q: %w", localName, err)

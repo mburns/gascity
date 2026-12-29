@@ -1339,10 +1339,12 @@ func TestScratchMemory(t *testing.T) {
 		}
 	})
 	t.Run("invalid", func(t *testing.T) {
-		p := newProviderWithOps(newFakeK8sOps())
-		p.scratchMemory = "lots"
-		if _, err := buildPod("gc-test-agent", cfg, p); err == nil {
-			t.Error("no error for an invalid size")
+		for _, size := range []string{"lots", "0", "-1Gi"} {
+			p := newProviderWithOps(newFakeK8sOps())
+			p.scratchMemory = size
+			if _, err := buildPod("gc-test-agent", cfg, p); err == nil || !strings.Contains(err.Error(), "scratch_memory") {
+				t.Errorf("size %q: error = %v, want one that names scratch_memory", size, err)
+			}
 		}
 	})
 }
@@ -3452,7 +3454,7 @@ func TestBuildPodServiceAccount(t *testing.T) {
 func TestInitCityInPodSkipsDolt(t *testing.T) {
 	fake := newFakeK8sOps()
 
-	err := initCityInPod(context.Background(), fake, "gc-mayor", "/city", "", nil)
+	err := initCityInPod(context.Background(), fake, "gc-mayor", "/city", "", nil, nil)
 	if err != nil {
 		t.Fatalf("initCityInPod: %v", err)
 	}
@@ -3877,7 +3879,7 @@ func TestInitCityInPodUsesCanonicalHQHostedIdentity(t *testing.T) {
 		Host:      "hq.dolt.example",
 		Port:      "4406",
 	}
-	if err := initCityInPod(context.Background(), fake, "gc-mayor", "/city", "", identity); err != nil {
+	if err := initCityInPod(context.Background(), fake, "gc-mayor", "/city", "", nil, identity); err != nil {
 		t.Fatalf("initCityInPod: %v", err)
 	}
 	if write, _, init := podCityPrefixWrite(fake); write < 0 || init < 0 || write > init {
@@ -4002,7 +4004,7 @@ func TestInitCityInPodRemovesPartialCopyAfterUploadFailure(t *testing.T) {
 	uploadErr := errors.New("pod upload failed")
 	ops := &cleanupCaptureOps{fakeK8sOps: newFakeK8sOps(), cancel: cancel, uploadErr: uploadErr}
 
-	err := initCityInPod(ctx, ops, "gc-mayor", t.TempDir(), "", nil)
+	err := initCityInPod(ctx, ops, "gc-mayor", t.TempDir(), "", nil, nil)
 	if !errors.Is(err, uploadErr) {
 		t.Fatalf("initCityInPod error = %v, want %v", err, uploadErr)
 	}

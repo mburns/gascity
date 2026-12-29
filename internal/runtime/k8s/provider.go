@@ -58,6 +58,7 @@ type Provider struct {
 	cpuLimit           string
 	memLimit           string
 	scratchMemory      string              // size of each in-memory scratch volume; empty is node disk
+	stageExclude       []string            // city content left out of pods, as validated by validateStageExclude
 	serviceAccount     string              // pod service account name (GC_K8S_SERVICE_ACCOUNT)
 	prebaked           bool                // skip staging + init container for prebaked images
 	podSecurity        PodSecurityConfig   // optional pod-level UID/GID/fsGroup
@@ -97,6 +98,7 @@ type PodSettings struct {
 	CPULimit      string
 	MemLimit      string
 	ScratchMemory string
+	StageExclude  []string
 	Prebaked      bool
 }
 
@@ -158,6 +160,12 @@ func NewProviderWithConfig(settings PodSettings, config PodSecurityConfig, secre
 		return nil, err
 	}
 	settings = settings.withEnv()
+	if err := validateStageExclude(settings.StageExclude); err != nil {
+		return nil, err
+	}
+	if _, err := scratchVolumeSource(settings.ScratchMemory); err != nil {
+		return nil, err
+	}
 
 	restConfig, err := buildRESTConfig(settings.Context)
 	if err != nil {
@@ -196,6 +204,7 @@ func NewProviderWithConfig(settings PodSettings, config PodSecurityConfig, secre
 		cpuLimit:           settings.CPULimit,
 		memLimit:           settings.MemLimit,
 		scratchMemory:      settings.ScratchMemory,
+		stageExclude:       settings.StageExclude,
 		serviceAccount:     os.Getenv("GC_K8S_SERVICE_ACCOUNT"),
 		prebaked:           settings.Prebaked,
 		podSecurity:        podSecurity,
@@ -427,7 +436,7 @@ func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) e
 		// Initialize the city inside the pod.
 		if ctrlCity != "" {
 			skipRel := cityTemplateSkipRel(workDirStaged, ctrlCity, cfg.WorkDir)
-			if err := initCityInPod(ctx, p.ops, podName, ctrlCity, skipRel, cityIdentity); err != nil {
+			if err := initCityInPod(ctx, p.ops, podName, ctrlCity, skipRel, p.stageExclude, cityIdentity); err != nil {
 				cleanup("City initialization failed")
 				return fmt.Errorf("initializing City in pod for session %q: %w", name, err)
 			}
@@ -1413,8 +1422,9 @@ func resolvePodHostedDoltIdentity(env map[string]string, prefix, managedHost, ma
 	}, nil
 }
 
-// initCityInPod copies the city directory and runs gc init inside the pod.
-func initCityInPod(ctx context.Context, ops k8sOps, podName, ctrlCity, skipRel string, identity *podHostedDoltIdentity) error {
+// initCityInPod copies the city directory, without skipRel and what exclude
+// names, and runs gc init inside the pod.
+func initCityInPod(ctx context.Context, ops k8sOps, podName, ctrlCity, skipRel string, exclude []string, identity *podHostedDoltIdentity) error {
 	// Streaming may leave a partial directory if the source or pod exec fails.
 	// Use a bounded cleanup context even when the caller has been canceled.
 	defer func() {
@@ -1424,7 +1434,7 @@ func initCityInPod(ctx context.Context, ops k8sOps, podName, ctrlCity, skipRel s
 	}()
 
 	// Copy the city directory into the pod, without its controller state.
-	if err := copyCityTemplateToPod(ctx, ops, podName, "agent", ctrlCity, "/tmp/city-src", skipRel); err != nil {
+	if err := copyCityTemplateToPod(ctx, ops, podName, "agent", ctrlCity, "/tmp/city-src", skipRel, exclude); err != nil {
 		return err
 	}
 	if err := writePodCityPrefix(ctx, ops, podName, identity); err != nil {

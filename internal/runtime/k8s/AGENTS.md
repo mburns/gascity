@@ -21,6 +21,31 @@ standalone use intact, but reject it when any UID, GID, or `fsGroup` is
 explicitly configured through TOML or `GC_K8S_*` environment overrides. Do not
 describe those Pods as Restricted-compatible.
 
+## What a pod start uploads
+
+A pod start streams the whole city through `pods/exec`, from wherever the
+controller runs, so its size decides whether the start beats
+`[session] startup_timeout`.
+
+- **Never stage controller state.** `cityTemplateState` leaves out `.gc`, any
+  `.beads` and `.dolt-backup`. Keep it to state that Gas City itself writes and
+  that a pod never reads; `gc init --from` already discards the first two.
+- **Anything specific to one city belongs in `[session.k8s] stage_exclude`**, not
+  in that function: a name that one city can drop, another needs.
+- **An external rig is identity and store only.** When a rig's path is outside
+  the city, the pod gets `/workspace/external-rigs/<rig>` for its store files,
+  and the session must have its own `work_dir` inside the city. A session that
+  works in the external rig itself is refused, because it would start in another
+  directory.
+
+## Settings
+
+`[session.k8s]` reaches the provider as `PodSettings`; a set `GC_K8S_*` variable
+wins. The provider captures its settings when it is built, so a new field must
+also reach `k8sPodSettingsFromConfig` in `cmd/gc`. The reload check compares
+that struct, and a field it does not carry is ignored until the controller
+restarts.
+
 ## Pod informer (controller only)
 
 Five session-pod reads are served from one shared, namespaced pod informer

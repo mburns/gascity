@@ -590,7 +590,7 @@ func TestInitCityInPodSkipsSuccessfullyStagedNestedWorkDir(t *testing.T) {
 	}
 
 	cityOps := newCapturingStageOps()
-	if err := initCityInPod(context.Background(), cityOps, "pod", city, skipRel, nil); err != nil {
+	if err := initCityInPod(context.Background(), cityOps, "pod", city, skipRel, nil, nil); err != nil {
 		t.Fatalf("initCityInPod: %v", err)
 	}
 	for _, skipped := range []string{"/tmp/city-src/rigs/team/active.txt", "/tmp/city-src/rigs/team/nested/task.txt"} {
@@ -610,8 +610,15 @@ func TestInitCityInPodSkipsSuccessfullyStagedNestedWorkDir(t *testing.T) {
 
 func TestInitCityInPodOmitsControllerState(t *testing.T) {
 	city := t.TempDir()
-	kept := []string{"city.toml", "agents/k3s/agent.toml", ".gcignore", "docs/.gc/note.md"}
-	omitted := []string{".gc/events.jsonl", ".gc/tools/bin/tool", ".beads/metadata.json", "rigs/team/.beads/db", ".dolt-backup/hq/manifest"}
+	exclude := []string{"/checkouts", "node_modules", "media/raw/"}
+	kept := []string{
+		"city.toml", "agents/k3s/agent.toml", ".gcignore", "docs/.gc/note.md",
+		"packs/checkouts/pack.toml", ".opencode/package.json", "node_modules.md", "raw/note.md", "media/raw.md",
+	}
+	omitted := []string{
+		".gc/events.jsonl", ".gc/tools/bin/tool", ".beads/metadata.json", "rigs/team/.beads/db", ".dolt-backup/hq/manifest",
+		"checkouts/team/worker/main.go", ".opencode/node_modules/tool/bin", "node_modules/tool/bin", "media/raw/take.wav",
+	}
 	for _, name := range append(append([]string{}, kept...), omitted...) {
 		file := filepath.Join(city, name)
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
@@ -623,7 +630,7 @@ func TestInitCityInPodOmitsControllerState(t *testing.T) {
 	}
 
 	ops := newCapturingStageOps()
-	if err := initCityInPod(context.Background(), ops, "pod", city, "", nil); err != nil {
+	if err := initCityInPod(context.Background(), ops, "pod", city, "", exclude, nil); err != nil {
 		t.Fatalf("initCityInPod: %v", err)
 	}
 	for _, name := range kept {
@@ -633,7 +640,18 @@ func TestInitCityInPodOmitsControllerState(t *testing.T) {
 	}
 	for _, name := range omitted {
 		if _, ok := ops.files["/tmp/city-src/"+name]; ok {
-			t.Errorf("city template copied controller state %q", name)
+			t.Errorf("city template copied %q, want it left out", name)
+		}
+	}
+}
+
+func TestValidateStageExclude(t *testing.T) {
+	if err := validateStageExclude([]string{"node_modules", "/checkouts", "media/raw", "media/raw/", ".cache"}); err != nil {
+		t.Errorf("valid entries: %v", err)
+	}
+	for _, entry := range []string{"", "/", ".", "..", "../other", "media/../..", "a//b", "*.log", "logs/[ab]", `media\raw`} {
+		if err := validateStageExclude([]string{entry}); err == nil {
+			t.Errorf("stage_exclude %q: no error", entry)
 		}
 	}
 }
@@ -661,7 +679,7 @@ func TestInitCityInPodKeepsUnstagedWorkDirInTemplate(t *testing.T) {
 	}
 
 	cityOps := newCapturingStageOps()
-	if err := initCityInPod(context.Background(), cityOps, "pod", city, skipRel, nil); err != nil {
+	if err := initCityInPod(context.Background(), cityOps, "pod", city, skipRel, nil, nil); err != nil {
 		t.Fatalf("initCityInPod: %v", err)
 	}
 	if got := cityOps.files["/tmp/city-src/rigs/team"]; got != "unstaged workdir" {

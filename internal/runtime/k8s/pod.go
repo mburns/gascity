@@ -1060,7 +1060,10 @@ func scratchVolumeSource(size string) (corev1.VolumeSource, error) {
 	}
 	limit, err := resource.ParseQuantity(size)
 	if err != nil {
-		return corev1.VolumeSource{}, fmt.Errorf("parsing GC_K8S_SCRATCH_MEMORY %q: %w", size, err)
+		return corev1.VolumeSource{}, fmt.Errorf("[session.k8s] scratch_memory %q: %w", size, err)
+	}
+	if limit.Sign() <= 0 {
+		return corev1.VolumeSource{}, fmt.Errorf("[session.k8s] scratch_memory %q: want a size above zero", size)
 	}
 	return corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 		Medium: corev1.StorageMediumMemory, SizeLimit: &limit,

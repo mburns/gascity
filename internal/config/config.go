@@ -2229,6 +2229,13 @@ type K8sConfig struct {
 	// not write to the node's disk. What they hold counts toward mem_limit. When
 	// unset, they are on the node's disk.
 	ScratchMemory string `toml:"scratch_memory,omitempty"`
+	// StageExclude names city content to leave out of agent pods, on top of the
+	// controller state that is never copied. The whole city is uploaded at every
+	// pod start, so exclude what agents in pods do not use. As in a gitignore
+	// file, a name without a slash matches at any depth ("node_modules") and one
+	// with a slash is a path from the city root ("/laptop"). Wildcards are not
+	// supported.
+	StageExclude []string `toml:"stage_exclude,omitempty"`
 	// Prebaked skips init container staging and EmptyDir volumes when true.
 	// Use with images built by `gc build-image` that have city content baked in.
 	Prebaked bool `toml:"prebaked,omitempty"`

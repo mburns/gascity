@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -245,25 +246,56 @@ func copyDirToPod(ctx context.Context, ops k8sOps, podName, container, srcDir, d
 }
 
 // copyCityTemplateToPod copies the city directory into the pod as the source of
-// `gc init --from`, omitting the exact normalized relative subtree skipRel and
-// the controller state a pod never reads (see cityTemplateState).
-func copyCityTemplateToPod(ctx context.Context, ops k8sOps, podName, container, srcDir, dstDir, skipRel string) error {
+// `gc init --from`, omitting the exact normalized relative subtree skipRel, the
+// controller state a pod never reads (see cityTemplateState), and what the
+// city's stage_exclude names.
+func copyCityTemplateToPod(ctx context.Context, ops k8sOps, podName, container, srcDir, dstDir, skipRel string, exclude []string) error {
 	normalizedSkipRel, err := validateSkipRel(skipRel)
 	if err != nil {
 		return err
 	}
 	_, err = copyDirToPodInternal(ctx, ops, podName, container, srcDir, dstDir, func(rel string) bool {
-		return (normalizedSkipRel != "" && rel == normalizedSkipRel) || cityTemplateState(rel)
+		return (normalizedSkipRel != "" && rel == normalizedSkipRel) || cityTemplateState(rel) || stageExcluded(rel, exclude)
 	})
 	return err
 }
 
 // cityTemplateState reports whether rel is controller-local state: the
-// top-level .gc and any .beads, which `gc init --from` discards on arrival,
-// and the city's local Dolt backups. Together they can run to gigabytes and
-// outlast the start timeout on a slow link.
+// top-level .gc and any .beads, which `gc init --from` discards on arrival, and
+// the city's local Dolt backups. In a long-lived city they run to gigabytes and
+// outlast the start timeout.
 func cityTemplateState(rel string) bool {
 	return rel == ".gc" || rel == ".dolt-backup" || filepath.Base(rel) == ".beads"
+}
+
+// validateStageExclude rejects a stage_exclude entry that could not match
+// anything, so a mistake is an error rather than a slow pod start.
+func validateStageExclude(exclude []string) error {
+	for _, entry := range exclude {
+		name := strings.Trim(entry, "/")
+		if name == "" || name == "." || name != path.Clean(name) || !filepath.IsLocal(name) || strings.ContainsAny(name, "*?[\\") {
+			return fmt.Errorf("[session.k8s] stage_exclude %q: want a name, or a path from the city root, without wildcards", entry)
+		}
+	}
+	return nil
+}
+
+// stageExcluded reports whether a stage_exclude entry names rel: by name at any
+// depth, or by its path from the city root when the entry has a slash before
+// its last character.
+func stageExcluded(rel string, exclude []string) bool {
+	rel = filepath.ToSlash(rel)
+	for _, entry := range exclude {
+		entry = strings.TrimSuffix(entry, "/")
+		if strings.Contains(entry, "/") {
+			if rel == strings.TrimPrefix(entry, "/") {
+				return true
+			}
+		} else if path.Base(rel) == entry {
+			return true
+		}
+	}
+	return false
 }
 
 // copyDirToPodInternal reports copied=true only when srcDir was a directory
