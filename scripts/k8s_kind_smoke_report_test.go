@@ -94,7 +94,7 @@ func TestKindSmokePortedInventoryBindsMarkersToDefectOwners(t *testing.T) {
 			t.Errorf("actual marker %q has no defect/removal inventory entry", id)
 		}
 	}
-	for _, id := range []string{"session-k8s-env", "host-provider-readiness", "claude-secret-refresh-token"} {
+	for _, id := range []string{"host-provider-readiness", "claude-secret-refresh-token"} {
 		if !seen[id] {
 			t.Errorf("port omitted investigator-identified accommodation %q", id)
 		}

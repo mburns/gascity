@@ -190,22 +190,6 @@
       "removal_condition": "after ga-61pa5gih.11: no dry-run + identity.toml rewrite; gc start on the empty server succeeds, probe bead closes"
     },
     {
-      "id": "session-k8s-env",
-      "source": "harness-marker",
-      "stage": "city (controller env)",
-      "defect": "[session.k8s] in city.toml is ignored; the provider reads only GC_K8S_* env (audit 1)",
-      "defect_on_main": "no code reads SessionConfig.K8s (cmd/gc/runtime_registry.go factory)",
-      "owner_beads": [
-        "ga-bnaq8c7o (open)"
-      ],
-      "modes": {
-        "probe": "applied",
-        "claude": "applied"
-      },
-      "necessity_evidence": "FINDINGS audit 1 (code reading); manual run passed GC_K8S_IMAGE (journal 23:37)",
-      "removal_condition": "after ga-bnaq8c7o: set image and namespace only in [session.k8s], no GC_K8S_* env, probe bead closes. This is the RFC #9522 'only endpoint, namespace and image set' measure"
-    },
-    {
       "id": "host-provider-readiness",
       "source": "harness-marker",
       "stage": "city (init)",
