@@ -27,6 +27,7 @@ import (
 	"github.com/gastownhall/gascity/internal/runtime/guard"
 	sessionhybrid "github.com/gastownhall/gascity/internal/runtime/hybrid"
 	sessionk8s "github.com/gastownhall/gascity/internal/runtime/k8s"
+	"github.com/gastownhall/gascity/internal/runtime/registry"
 	sessiontmux "github.com/gastownhall/gascity/internal/runtime/tmux"
 	"github.com/gastownhall/gascity/internal/session"
 	"github.com/gastownhall/gascity/internal/supervisor"
@@ -517,8 +518,10 @@ func beadUsesACPTransport(bead beads.Bead, cfg *config.City) bool {
 	}
 	templateName := strings.TrimSpace(bead.Metadata["template"])
 	if cfg != nil {
+		agentSelectsTransport := false
 		if agentCfg, ok := resolveAgentIdentity(cfg, templateName, currentRigContext(cfg)); ok {
-			if strings.TrimSpace(agentCfg.Session) != "" && agentSessionCreateTransport(cfg, agentCfg) == "acp" {
+			agentSelectsTransport = strings.TrimSpace(agentCfg.Session) != ""
+			if agentSelectsTransport && agentSessionCreateTransport(cfg, agentCfg) == "acp" {
 				return true
 			}
 			if strings.TrimSpace(bead.Metadata["command"]) == "" &&
@@ -543,7 +546,7 @@ func beadUsesACPTransport(bead beads.Bead, cfg *config.City) bool {
 				return true
 			}
 		}
-		if strings.TrimSpace(bead.Metadata["command"]) == "" &&
+		if !agentSelectsTransport && strings.TrimSpace(bead.Metadata["command"]) == "" &&
 			strings.TrimSpace(bead.Metadata["pending_create_claim"]) == "true" {
 			return providerLegacyDefaultsToACP(cfg, providerName)
 		}
@@ -558,8 +561,12 @@ func infoUsesACPTransport(info session.Info, cfg *config.City) bool {
 	providerName := strings.TrimSpace(info.Provider)
 	templateName := strings.TrimSpace(info.Template)
 	if cfg != nil {
+		// An agent's explicit session transport outranks its provider's
+		// default: a pending create has no stored command to prove either.
+		agentSelectsTransport := false
 		if agentCfg, ok := resolveAgentIdentity(cfg, templateName, currentRigContext(cfg)); ok {
-			if strings.TrimSpace(agentCfg.Session) != "" && agentSessionCreateTransport(cfg, agentCfg) == "acp" {
+			agentSelectsTransport = strings.TrimSpace(agentCfg.Session) != ""
+			if agentSelectsTransport && agentSessionCreateTransport(cfg, agentCfg) == "acp" {
 				return true
 			}
 			if strings.TrimSpace(info.Command) == "" &&
@@ -584,7 +591,7 @@ func infoUsesACPTransport(info session.Info, cfg *config.City) bool {
 				return true
 			}
 		}
-		if strings.TrimSpace(info.Command) == "" &&
+		if !agentSelectsTransport && strings.TrimSpace(info.Command) == "" &&
 			info.PendingCreateClaim {
 			return providerLegacyDefaultsToACP(cfg, providerName)
 		}
@@ -1407,10 +1414,38 @@ func k8sPodSecurityFromConfig(cfg config.K8sConfig) sessionk8s.PodSecurityConfig
 	}
 }
 
-// newHybridProvider constructs a composite provider that routes sessions to
-// tmux (local) or k8s (remote) based on session name. The GC_HYBRID_REMOTE_MATCH
-// env var controls which sessions go to k8s. If unset, all sessions route to
-// local tmux.
+// k8sPodSettingsFromConfig returns the client and container settings for
+// generated pods.
+func k8sPodSettingsFromConfig(cfg config.K8sConfig) sessionk8s.PodSettings {
+	return sessionk8s.PodSettings{
+		Namespace:     cfg.Namespace,
+		Image:         cfg.Image,
+		Context:       cfg.Context,
+		CPURequest:    cfg.CPURequest,
+		MemRequest:    cfg.MemRequest,
+		CPULimit:      cfg.CPULimit,
+		MemLimit:      cfg.MemLimit,
+		ScratchMemory: cfg.ScratchMemory,
+		StageExclude:  cfg.StageExclude,
+		Prebaked:      cfg.Prebaked,
+	}
+}
+
+// hybridRemoteMatcher returns the session-name predicate for the hybrid
+// provider. The GC_HYBRID_REMOTE_MATCH env var overrides the config value.
+func hybridRemoteMatcher(sc config.SessionConfig) func(string) bool {
+	pattern := sc.RemoteMatch
+	if v := os.Getenv("GC_HYBRID_REMOTE_MATCH"); v != "" {
+		pattern = v
+	}
+	return func(name string) bool {
+		return pattern != "" && strings.Contains(name, pattern)
+	}
+}
+
+// newHybridProvider constructs the built-in hybrid provider: local tmux and
+// remote k8s. Cities with configurable backends use
+// newHybridProviderWithRegistry instead.
 func newHybridProvider(sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
 	// Cut-over: hybrid routes to the seam-backed tmux/k8s providers, so
 	// hybrid-routed sessions flow through the seams like every other path.
@@ -1419,26 +1454,38 @@ func newHybridProvider(sc config.SessionConfig, cityName, cityPath string) (runt
 	if err != nil {
 		return nil, fmt.Errorf("hybrid: k8s backend: %w", err)
 	}
-	pattern := sc.RemoteMatch
-	if v := os.Getenv("GC_HYBRID_REMOTE_MATCH"); v != "" {
-		pattern = v
+	return sessionhybrid.New(local, remote, hybridRemoteMatcher(sc)), nil
+}
+
+// newHybridProviderWithRegistry resolves the configured local and remote
+// runtime selection names through the city registry. This lets hybrid keep
+// existing tmux/k8s defaults while also using pack-declared runtimes for either
+// side. runtimeRegistryForCity has already checked that both names resolve.
+func newHybridProviderWithRegistry(reg *registry.Registry, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
+	localName := sc.Hybrid.LocalRuntime()
+	remoteName := sc.Hybrid.RemoteRuntime()
+	local, err := reg.New(localName, sc, cityName, cityPath)
+	if err != nil {
+		return nil, fmt.Errorf("hybrid: local runtime %q: %w", localName, err)
 	}
-	return sessionhybrid.New(local, remote, func(name string) bool {
-		return pattern != "" && strings.Contains(name, pattern)
-	}), nil
+	remote, err := reg.New(remoteName, sc, cityName, cityPath)
+	if err != nil {
+		return nil, fmt.Errorf("hybrid: remote runtime %q: %w", remoteName, err)
+	}
+	return sessionhybrid.New(local, remote, hybridRemoteMatcher(sc)), nil
 }
 
 func k8sProviderFromSession(cfg config.K8sConfig, cityName string) (runtime.Provider, error) {
 	secretEnv, secretMounts := k8sSecretProjectionFromConfig(cfg)
-	return newSeamBackedK8sProvider(k8sPodSecurityFromConfig(cfg), secretEnv, secretMounts, cityName)
+	return newSeamBackedK8sProvider(k8sPodSettingsFromConfig(cfg), k8sPodSecurityFromConfig(cfg), secretEnv, secretMounts, cityName)
 }
 
 // newSeamBackedK8sProvider keeps provider construction behind the same narrow
 // seam for builtin and hybrid routing, and lets wiring tests verify the exact
-// pod identity, projections and city name passed to the K8s provider without
+// pod settings, identity, projections and city name passed to the K8s provider without
 // creating a cluster client.
-var newSeamBackedK8sProvider = func(podSecurity sessionk8s.PodSecurityConfig, secretEnv []runtime.K8sSecretEnv, secretMounts []runtime.K8sSecretMount, cityName string) (runtime.Provider, error) {
-	return sessionk8s.NewSeamBackedWithConfig(podSecurity, secretEnv, secretMounts, sessionk8s.WithCityName(cityName))
+var newSeamBackedK8sProvider = func(settings sessionk8s.PodSettings, podSecurity sessionk8s.PodSecurityConfig, secretEnv []runtime.K8sSecretEnv, secretMounts []runtime.K8sSecretMount, cityName string) (runtime.Provider, error) {
+	return sessionk8s.NewSeamBackedWithConfig(settings, podSecurity, secretEnv, secretMounts, sessionk8s.WithCityName(cityName))
 }
 
 func k8sSecretProjectionFromConfig(cfg config.K8sConfig) ([]runtime.K8sSecretEnv, []runtime.K8sSecretMount) {

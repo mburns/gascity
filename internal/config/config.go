@@ -1871,6 +1871,33 @@ func (p BeadPolicyConfig) DeleteAfterCloseDuration() time.Duration {
 // loop cannot spin faster than the storm-protection backstops can observe.
 const ProgressStallTimeoutMinimum = 5 * time.Minute
 
+// HybridConfig selects the local and remote runtime providers used by the
+// hybrid session provider.
+type HybridConfig struct {
+	// Local is the runtime selection name for sessions that stay local.
+	// Empty defaults to "tmux".
+	Local string `toml:"local,omitempty" jsonschema:"default=tmux"`
+	// Remote is the runtime selection name for sessions routed remotely.
+	// Empty defaults to "k8s".
+	Remote string `toml:"remote,omitempty" jsonschema:"default=k8s"`
+}
+
+// LocalRuntime returns the configured local runtime, or tmux when unset.
+func (h HybridConfig) LocalRuntime() string {
+	if h.Local != "" {
+		return h.Local
+	}
+	return "tmux"
+}
+
+// RemoteRuntime returns the configured remote runtime, or k8s when unset.
+func (h HybridConfig) RemoteRuntime() string {
+	if h.Remote != "" {
+		return h.Remote
+	}
+	return "k8s"
+}
+
 // SessionConfig holds session provider settings.
 type SessionConfig struct {
 	// Provider selects the session backend: "fake", "fail", "subprocess",
@@ -1882,6 +1909,8 @@ type SessionConfig struct {
 	K8s K8sConfig `toml:"k8s,omitempty"`
 	// ACP holds settings for the ACP (Agent Client Protocol) session provider.
 	ACP ACPSessionConfig `toml:"acp,omitempty"`
+	// Hybrid holds backend selection settings for the hybrid session provider.
+	Hybrid HybridConfig `toml:"hybrid,omitempty"`
 	// SetupTimeout is the per-command/script timeout for session setup and
 	// pre_start commands. Duration string (e.g., "10s", "30s"). Defaults to "10s".
 	SetupTimeout string `toml:"setup_timeout,omitempty" jsonschema:"default=10s"`
@@ -1952,8 +1981,8 @@ type SessionConfig struct {
 	// to override.
 	Socket string `toml:"socket,omitempty"`
 	// RemoteMatch is a substring pattern for the hybrid provider to route
-	// sessions to the remote (K8s) backend. Sessions whose names contain
-	// this pattern go to K8s; all others stay local (tmux).
+	// sessions to the remote backend. Sessions whose names contain this
+	// pattern go to the remote runtime; all others stay on the local runtime.
 	// Overridden by the GC_HYBRID_REMOTE_MATCH env var if set.
 	RemoteMatch string `toml:"remote_match,omitempty"`
 	// ProgramStatus is the city switch for OSC 7501 program status. "off"
@@ -2195,6 +2224,18 @@ type K8sConfig struct {
 	CPULimit string `toml:"cpu_limit,omitempty" jsonschema:"default=2"`
 	// MemLimit is the pod memory limit. Default: "4Gi".
 	MemLimit string `toml:"mem_limit,omitempty" jsonschema:"default=4Gi"`
+	// ScratchMemory, such as "12Gi", keeps the pod's workspace, its copy of the
+	// city and /tmp in memory, each up to this size, so that builds and tests do
+	// not write to the node's disk. What they hold counts toward mem_limit. When
+	// unset, they are on the node's disk.
+	ScratchMemory string `toml:"scratch_memory,omitempty"`
+	// StageExclude names city content to leave out of agent pods, on top of the
+	// controller state that is never copied. The whole city is uploaded at every
+	// pod start, so exclude what agents in pods do not use. As in a gitignore
+	// file, a name without a slash matches at any depth ("node_modules") and one
+	// with a slash is a path from the city root ("/laptop"). Wildcards are not
+	// supported.
+	StageExclude []string `toml:"stage_exclude,omitempty"`
 	// Prebaked skips init container staging and EmptyDir volumes when true.
 	// Use with images built by `gc build-image` that have city content baked in.
 	Prebaked bool `toml:"prebaked,omitempty"`

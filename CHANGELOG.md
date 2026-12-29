@@ -1338,6 +1338,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The hybrid provider's backends are configurable.** `[session.hybrid]` takes
+  a `local` and a `remote` runtime, builtin or declared by a pack; they default
+  to `tmux` and `k8s` as before. A name that does not exist is a config error.
+
+- **Kubernetes agent pods can keep their scratch space in memory and start with
+  a smaller upload.** `[session.k8s] scratch_memory` puts the workspace, the
+  city copy and `/tmp` in memory instead of on the node's disk, counted toward
+  `mem_limit`. `[session.k8s] stage_exclude` names city content that pods do not
+  need. See the new guide, Run Agents on Kubernetes.
+
+- **An agent can run in a pod for a rig outside the city directory** when it has
+  its own `work_dir` inside the city. Before, every such start was refused.
+
 - **gc recognizes a workspace connected to `bd serve` (backend `http`).** A
   city or rig whose `.beads/metadata.json` names backend `http` (a workspace
   `bd connect` converted) failed every env projection with an unknown-backend
@@ -1871,6 +1884,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   --inject` stays.
 
 ### Fixed
+
+- **`[session.k8s]` settings in `city.toml` take effect.** Namespace, image,
+  context, resources and `prebaked` were documented but read only from
+  `GC_K8S_*` variables, which still override them. Changing one now replaces the
+  running provider on reload, which stops its sessions, as a change to the
+  Secret projections already does. **Check `[session.k8s]` for old values before
+  you upgrade:** they were ignored until now.
+
+- **A pod start no longer uploads `.gc`, `.beads` or `.dolt-backup`.** The pod
+  discarded or never read them, and in a long-lived city they could outlast the
+  start timeout.
+
+- **An agent with `session = "tmux"` can run in a pod.** The setting chooses how
+  gc drives the agent, but it was also read as where to run it, so a `k8s` or
+  `hybrid` city refused the start, or drove the agent over ACP.
+
+- **A rig's control dispatcher no longer uses up the rig's session cap.** With
+  `max_active_sessions = 1` it took the only slot, then waited for a step that
+  no worker could be started for.
 
 - **`gc bd` reads the `--assignee`, `--set-metadata` and `--metadata` values
   bd's command parses wherever they are written.** bd's command parses flags

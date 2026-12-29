@@ -982,7 +982,7 @@ func TestStartRequiresImage(t *testing.T) {
 	if err == nil {
 		t.Fatal("Start should fail without image")
 	}
-	if want := "GC_K8S_IMAGE is required"; !contains(err.Error(), want) {
+	if want := "set [session.k8s] image or GC_K8S_IMAGE"; !contains(err.Error(), want) {
 		t.Errorf("error = %q, want containing %q", err, want)
 	}
 }
@@ -1288,6 +1288,65 @@ func TestWorkspaceVolumeMountsAtRoot(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScratchMemory(t *testing.T) {
+	// The city differs from the work dir, so the pod has every scratch volume.
+	cfg := runtime.Config{
+		Command: "claude",
+		WorkDir: "/city/demo-rig",
+		Env:     map[string]string{"GC_AGENT": "test/agent", "GC_CITY": "/city"},
+	}
+	volumesOf := func(t *testing.T, size string) map[string]*corev1.EmptyDirVolumeSource {
+		t.Helper()
+		p := newProviderWithOps(newFakeK8sOps())
+		p.scratchMemory = size
+		pod, err := buildPod("gc-test-agent", cfg, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]*corev1.EmptyDirVolumeSource{}
+		for _, v := range pod.Spec.Volumes {
+			if v.EmptyDir != nil {
+				found[v.Name] = v.EmptyDir
+			}
+		}
+		return found
+	}
+
+	t.Run("set", func(t *testing.T) {
+		volumes := volumesOf(t, "12Gi")
+		for _, name := range []string{"ws", "city", "tmp"} {
+			v := volumes[name]
+			if v == nil {
+				t.Errorf("no %s volume", name)
+				continue
+			}
+			if v.Medium != corev1.StorageMediumMemory || v.SizeLimit == nil || v.SizeLimit.String() != "12Gi" {
+				t.Errorf("%s = %+v, want 12Gi of memory", name, v)
+			}
+		}
+	})
+	t.Run("unset stays on disk", func(t *testing.T) {
+		volumes := volumesOf(t, "")
+		if volumes["tmp"] != nil {
+			t.Error("a /tmp volume without scratch_memory")
+		}
+		for name, v := range volumes {
+			if v.Medium != corev1.StorageMediumDefault {
+				t.Errorf("%s medium = %q, want the node's disk", name, v.Medium)
+			}
+		}
+	})
+	t.Run("invalid", func(t *testing.T) {
+		for _, size := range []string{"lots", "0", "-1Gi"} {
+			p := newProviderWithOps(newFakeK8sOps())
+			p.scratchMemory = size
+			if _, err := buildPod("gc-test-agent", cfg, p); err == nil || !strings.Contains(err.Error(), "scratch_memory") {
+				t.Errorf("size %q: error = %v, want one that names scratch_memory", size, err)
+			}
+		}
+	})
 }
 
 func mustBuildPodEnv(t *testing.T, cfgEnv map[string]string, podWorkDir, managedServiceHost, managedServicePort string) []corev1.EnvVar {
@@ -3395,7 +3454,7 @@ func TestBuildPodServiceAccount(t *testing.T) {
 func TestInitCityInPodSkipsDolt(t *testing.T) {
 	fake := newFakeK8sOps()
 
-	err := initCityInPod(context.Background(), fake, "gc-mayor", "/city", "", nil)
+	err := initCityInPod(context.Background(), fake, "gc-mayor", "/city", "", nil, nil)
 	if err != nil {
 		t.Fatalf("initCityInPod: %v", err)
 	}
@@ -3641,6 +3700,67 @@ path = "../outside"
 	}
 }
 
+func TestExternalRigWithOwnWorkDirMapsToOnePodRoot(t *testing.T) {
+	base := t.TempDir()
+	cityPath := filepath.Join(base, "city")
+	rigPath := filepath.Join(base, "rigs", "frontend")
+	if err := os.MkdirAll(cityPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cityPath, "city.toml"), []byte("[[rigs]]\nname = \"frontend\"\npath = \""+filepath.ToSlash(rigPath)+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runtime.Config{
+		WorkDir: filepath.Join(cityPath, "pods", "frontend"),
+		Env: map[string]string{
+			"GC_CITY":             cityPath,
+			"GC_RIG":              "frontend",
+			"GC_RIG_ROOT":         rigPath,
+			"GC_STORE_ROOT":       rigPath,
+			"GC_BEADS_SCOPE_ROOT": rigPath,
+			"BEADS_DIR":           filepath.Join(rigPath, ".beads"),
+			"GT_ROOT":             cityPath,
+		},
+	}
+
+	projection, err := buildPodRigProjection(cityPath, cfg)
+	if err != nil {
+		t.Fatalf("buildPodRigProjection: %v", err)
+	}
+	const podRig = "/workspace/external-rigs/frontend"
+	if projection.binding.Path != podRig {
+		t.Errorf("binding path = %q, want %q", projection.binding.Path, podRig)
+	}
+	if got := projectedPodStoreRoot(cfg, projectedPodWorkDir(cfg)); got != podRig {
+		t.Errorf("store root = %q, want %q", got, podRig)
+	}
+	env, err := buildPodEnv(cfg.Env, projectedPodWorkDir(cfg), podManagedDoltHost, podManagedDoltPort)
+	if err != nil {
+		t.Fatalf("buildPodEnv: %v", err)
+	}
+	got := map[string]string{}
+	for _, v := range env {
+		got[v.Name] = v.Value
+	}
+	for key, want := range map[string]string{
+		"GC_RIG_ROOT":         podRig,
+		"GC_STORE_ROOT":       podRig,
+		"GC_BEADS_SCOPE_ROOT": podRig,
+		"BEADS_DIR":           podRig + "/.beads",
+		"GT_ROOT":             "/workspace",
+	} {
+		if got[key] != want {
+			t.Errorf("%s = %q, want %q", key, got[key], want)
+		}
+	}
+
+	// Working in the external rig itself still has no pod directory.
+	cfg.WorkDir = rigPath
+	if _, err := buildPodRigProjection(cityPath, cfg); err == nil || !strings.Contains(err.Error(), "outside controller City") {
+		t.Errorf("work dir in the external rig: error = %v, want unmapped rig path error", err)
+	}
+}
+
 func TestBuildPodRigProjectionRejectsGCPathThatDoesNotMatchConfiguredRig(t *testing.T) {
 	cityPath := t.TempDir()
 	if err := os.WriteFile(filepath.Join(cityPath, "city.toml"), []byte(`[[rigs]]
@@ -3759,7 +3879,7 @@ func TestInitCityInPodUsesCanonicalHQHostedIdentity(t *testing.T) {
 		Host:      "hq.dolt.example",
 		Port:      "4406",
 	}
-	if err := initCityInPod(context.Background(), fake, "gc-mayor", "/city", "", identity); err != nil {
+	if err := initCityInPod(context.Background(), fake, "gc-mayor", "/city", "", nil, identity); err != nil {
 		t.Fatalf("initCityInPod: %v", err)
 	}
 	if write, _, init := podCityPrefixWrite(fake); write < 0 || init < 0 || write > init {
@@ -3884,7 +4004,7 @@ func TestInitCityInPodRemovesPartialCopyAfterUploadFailure(t *testing.T) {
 	uploadErr := errors.New("pod upload failed")
 	ops := &cleanupCaptureOps{fakeK8sOps: newFakeK8sOps(), cancel: cancel, uploadErr: uploadErr}
 
-	err := initCityInPod(ctx, ops, "gc-mayor", t.TempDir(), "", nil)
+	err := initCityInPod(ctx, ops, "gc-mayor", t.TempDir(), "", nil, nil)
 	if !errors.Is(err, uploadErr) {
 		t.Fatalf("initCityInPod error = %v, want %v", err, uploadErr)
 	}

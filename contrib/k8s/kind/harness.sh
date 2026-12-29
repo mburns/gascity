@@ -212,22 +212,14 @@ mkdirs() {
 # variables, so it can never touch a live city on the same host. kind and the
 # container engine keep the real HOME (rootless podman storage lives there).
 gcx() {
-  local -a extra=()
   # A spent window leaves no time, and timeout treats a duration of 0 as "no
   # limit": start nothing, as bounded does.
   local secs; secs=$(gcx_secs)
   if [ "$secs" -le 0 ]; then log "time budget spent before: ${1:-} ${2:-}"; return 124; fi
-  local image="$REG/gc-agent:$RUN_TAG"
-  wa_quiet pullalways || image="gc-agent:$RUN_TAG"
-  # WORKAROUND(session-k8s-env, cmd/gc/runtime_registry.go): [session.k8s] in
-  # city.toml is ignored; the provider reads only GC_K8S_* from its environment.
-  if wa_quiet session-k8s-env; then
-    extra=(GC_K8S_IMAGE="$image" GC_K8S_NAMESPACE="$NAMESPACE")
-  fi
   env -i HOME="$GCUSERHOME" USER="${USER:-ci}" LANG=C.UTF-8 TERM=xterm-256color \
     PATH="$GASCITY_SRC:$BIN:/usr/local/bin:/usr/bin:/bin" \
     GC_HOME="$GCHOME" KUBECONFIG="$KUBECONFIG" GC_DISABLE_USAGE_METRICS=1 \
-    "${extra[@]}" timeout --foreground --kill-after=5 "$secs" "$@"
+    timeout --foreground --kill-after=5 "$secs" "$@"
 }
 # GCX_CAP=<seconds> in front of a gcx call caps it (default T_GC); 0 leaves it
 # unbounded, for the long-lived controller that down stops.
@@ -592,8 +584,10 @@ city() {
   GCX_CAP=$T_GC gcx gc init "${init_args[@]}" "${dolt_args[@]}" --no-start "$CITY" >"$LOGS/city-init.log" 2>&1 \
     || { cat "$LOGS/city-init.log" >&2; die "gc init"; }
   made "city $CITY"
-  printf '\n[session]\nprovider = "k8s"\n[session.k8s]\nnamespace = "%s"\n' "$NAMESPACE" >> "$CITY/city.toml"
-  wa_on session-k8s-env || true
+  local image="$REG/gc-agent:$RUN_TAG"
+  wa_quiet pullalways || image="gc-agent:$RUN_TAG"
+  # Only here: no GC_K8S_* variable reaches the controller (see gcx).
+  printf '\n[session]\nprovider = "k8s"\n[session.k8s]\nnamespace = "%s"\nimage = "%s"\n' "$NAMESPACE" "$image" >> "$CITY/city.toml"
   sed -i "s/^port = 9443$/port = ${API_PORT}/" "$CITY/city.toml"
   local pid=""
   # WORKAROUND(identity-mismatch, ga-61pa5gih.11): on an empty server, the first start

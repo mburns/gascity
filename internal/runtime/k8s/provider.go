@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -56,6 +57,8 @@ type Provider struct {
 	memRequest         string
 	cpuLimit           string
 	memLimit           string
+	scratchMemory      string              // size of each in-memory scratch volume; empty is node disk
+	stageExclude       []string            // city content left out of pods, as validated by validateStageExclude
 	serviceAccount     string              // pod service account name (GC_K8S_SERVICE_ACCOUNT)
 	prebaked           bool                // skip staging + init container for prebaked images
 	podSecurity        PodSecurityConfig   // optional pod-level UID/GID/fsGroup
@@ -83,6 +86,41 @@ type PodSecurityConfig struct {
 	FSGroup    *int64
 }
 
+// PodSettings carries the [session.k8s] values from city config. A set
+// GC_K8S_* variable overrides its field, and an empty field takes the
+// provider default.
+type PodSettings struct {
+	Namespace     string
+	Image         string
+	Context       string
+	CPURequest    string
+	MemRequest    string
+	CPULimit      string
+	MemLimit      string
+	ScratchMemory string
+	StageExclude  []string
+	Prebaked      bool
+}
+
+// withEnv applies the GC_K8S_* overrides and the provider defaults.
+func (s PodSettings) withEnv() PodSettings {
+	pick := func(key, configured, def string) string {
+		return envOrDefault(key, cmp.Or(configured, def))
+	}
+	s.Namespace = pick("GC_K8S_NAMESPACE", s.Namespace, "gc")
+	s.Image = pick("GC_K8S_IMAGE", s.Image, "")
+	s.Context = pick("GC_K8S_CONTEXT", s.Context, "")
+	s.CPURequest = pick("GC_K8S_CPU_REQUEST", s.CPURequest, "500m")
+	s.MemRequest = pick("GC_K8S_MEM_REQUEST", s.MemRequest, "1Gi")
+	s.CPULimit = pick("GC_K8S_CPU_LIMIT", s.CPULimit, "2")
+	s.MemLimit = pick("GC_K8S_MEM_LIMIT", s.MemLimit, "4Gi")
+	s.ScratchMemory = pick("GC_K8S_SCRATCH_MEMORY", s.ScratchMemory, "")
+	if v := os.Getenv("GC_K8S_PREBAKED"); v != "" {
+		s.Prebaked = v == "true"
+	}
+	return s
+}
+
 type schedulingFields struct {
 	nodeSelector      map[string]string
 	tolerations       []corev1.Toleration
@@ -98,6 +136,7 @@ type schedulingFields struct {
 //   - GC_K8S_SERVICE_ACCOUNT — pod service account name (default: namespace default)
 //   - GC_K8S_CPU_REQUEST, GC_K8S_MEM_REQUEST — resource requests
 //   - GC_K8S_CPU_LIMIT, GC_K8S_MEM_LIMIT — resource limits
+//   - GC_K8S_SCRATCH_MEMORY — keep the workspace, city copy and /tmp in memory, up to this size each
 //   - GC_K8S_RUN_AS_USER, GC_K8S_RUN_AS_GROUP, GC_K8S_FS_GROUP — optional pod identity overrides
 //
 // The in-cluster Dolt service alias defaults to the provider defaults
@@ -108,24 +147,27 @@ type schedulingFields struct {
 // Uses rest.InClusterConfig() when running in a pod, falls back to
 // clientcmd.BuildConfigFromFlags() for local development.
 func NewProvider() (*Provider, error) {
-	return NewProviderWithConfig(PodSecurityConfig{}, nil, nil)
+	return NewProviderWithConfig(PodSettings{}, PodSecurityConfig{}, nil, nil)
 }
 
-// NewProviderWithConfig creates a K8s session provider using optional pod
-// identity values from config and optional, configuration-backed Kubernetes
-// Secret projections. GC_K8S_RUN_AS_USER, GC_K8S_RUN_AS_GROUP, and
-// GC_K8S_FS_GROUP override their corresponding config values when set; the
-// other GC_K8S_* environment settings retain their normal behavior.
-func NewProviderWithConfig(config PodSecurityConfig, secretEnv []runtime.K8sSecretEnv, secretMounts []runtime.K8sSecretMount) (*Provider, error) {
+// NewProviderWithConfig creates a K8s session provider using the city's
+// [session.k8s] settings, optional pod identity values, and optional
+// Kubernetes Secret projections. A set GC_K8S_* variable overrides its
+// corresponding config value.
+func NewProviderWithConfig(settings PodSettings, config PodSecurityConfig, secretEnv []runtime.K8sSecretEnv, secretMounts []runtime.K8sSecretMount) (*Provider, error) {
 	podSecurity, err := resolvePodSecurityConfig(config)
 	if err != nil {
 		return nil, err
 	}
-	namespace := envOrDefault("GC_K8S_NAMESPACE", "gc")
-	image := os.Getenv("GC_K8S_IMAGE")
-	k8sContext := os.Getenv("GC_K8S_CONTEXT")
+	settings = settings.withEnv()
+	if err := validateStageExclude(settings.StageExclude); err != nil {
+		return nil, err
+	}
+	if _, err := scratchVolumeSource(settings.ScratchMemory); err != nil {
+		return nil, err
+	}
 
-	restConfig, err := buildRESTConfig(k8sContext)
+	restConfig, err := buildRESTConfig(settings.Context)
 	if err != nil {
 		return nil, fmt.Errorf("building K8s config: %w", err)
 	}
@@ -148,21 +190,23 @@ func NewProviderWithConfig(config PodSecurityConfig, secretEnv []runtime.K8sSecr
 	ops := &realK8sOps{
 		clientset:  clientset,
 		restConfig: restConfig,
-		namespace:  namespace,
+		namespace:  settings.Namespace,
 	}
 	p := &Provider{
 		ops:                ops,
-		namespace:          namespace,
-		image:              image,
-		k8sContext:         k8sContext,
+		namespace:          settings.Namespace,
+		image:              settings.Image,
+		k8sContext:         settings.Context,
 		managedServiceHost: managedServiceHost,
 		managedServicePort: managedServicePort,
-		cpuRequest:         envOrDefault("GC_K8S_CPU_REQUEST", "500m"),
-		memRequest:         envOrDefault("GC_K8S_MEM_REQUEST", "1Gi"),
-		cpuLimit:           envOrDefault("GC_K8S_CPU_LIMIT", "2"),
-		memLimit:           envOrDefault("GC_K8S_MEM_LIMIT", "4Gi"),
+		cpuRequest:         settings.CPURequest,
+		memRequest:         settings.MemRequest,
+		cpuLimit:           settings.CPULimit,
+		memLimit:           settings.MemLimit,
+		scratchMemory:      settings.ScratchMemory,
+		stageExclude:       settings.StageExclude,
 		serviceAccount:     os.Getenv("GC_K8S_SERVICE_ACCOUNT"),
-		prebaked:           os.Getenv("GC_K8S_PREBAKED") == "true",
+		prebaked:           settings.Prebaked,
 		podSecurity:        podSecurity,
 		postStartSettle:    3 * time.Second,
 		stderr:             os.Stderr,
@@ -282,7 +326,7 @@ func newProviderWithOps(ops k8sOps) *Provider {
 // Start creates a new K8s pod running a tmux session with the agent command.
 func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) error {
 	if p.image == "" {
-		return fmt.Errorf("starting session %q: GC_K8S_IMAGE is required", name)
+		return fmt.Errorf("starting session %q: no container image: set [session.k8s] image or GC_K8S_IMAGE", name)
 	}
 	// Template resolution gives every pod session a store root. A managed session
 	// without one came from a start with only partial hints, such as a client
@@ -392,7 +436,7 @@ func (p *Provider) Start(ctx context.Context, name string, cfg runtime.Config) e
 		// Initialize the city inside the pod.
 		if ctrlCity != "" {
 			skipRel := cityTemplateSkipRel(workDirStaged, ctrlCity, cfg.WorkDir)
-			if err := initCityInPod(ctx, p.ops, podName, ctrlCity, skipRel, cityIdentity); err != nil {
+			if err := initCityInPod(ctx, p.ops, podName, ctrlCity, skipRel, p.stageExclude, cityIdentity); err != nil {
 				cleanup("City initialization failed")
 				return fmt.Errorf("initializing City in pod for session %q: %w", name, err)
 			}
@@ -1378,8 +1422,9 @@ func resolvePodHostedDoltIdentity(env map[string]string, prefix, managedHost, ma
 	}, nil
 }
 
-// initCityInPod copies the city directory and runs gc init inside the pod.
-func initCityInPod(ctx context.Context, ops k8sOps, podName, ctrlCity, skipRel string, identity *podHostedDoltIdentity) error {
+// initCityInPod copies the city directory, without skipRel and what exclude
+// names, and runs gc init inside the pod.
+func initCityInPod(ctx context.Context, ops k8sOps, podName, ctrlCity, skipRel string, exclude []string, identity *podHostedDoltIdentity) error {
 	// Streaming may leave a partial directory if the source or pod exec fails.
 	// Use a bounded cleanup context even when the caller has been canceled.
 	defer func() {
@@ -1388,8 +1433,8 @@ func initCityInPod(ctx context.Context, ops k8sOps, podName, ctrlCity, skipRel s
 		_, _ = ops.execInPod(cleanupCtx, podName, "agent", []string{"rm", "-rf", "/tmp/city-src"}, nil)
 	}()
 
-	// Copy the city directory into the pod, including its current .gc state.
-	if err := copyDirToPodSkipping(ctx, ops, podName, "agent", ctrlCity, "/tmp/city-src", skipRel); err != nil {
+	// Copy the city directory into the pod, without its controller state.
+	if err := copyCityTemplateToPod(ctx, ops, podName, "agent", ctrlCity, "/tmp/city-src", skipRel, exclude); err != nil {
 		return err
 	}
 	if err := writePodCityPrefix(ctx, ops, podName, identity); err != nil {
@@ -1495,10 +1540,17 @@ func buildPodRigProjection(ctrlCity string, cfg runtime.Config) (*podRigProjecti
 	}
 	podRigRoot := filepath.Clean(filepath.Join(podWorkspaceRoot, rel))
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.HasPrefix(podRigRoot, podWorkspaceRoot+"/") {
-		// K8s workers only mount the controller City at /workspace. An external
-		// rig root cannot be projected into that namespace, so fail closed rather
-		// than start with GC_RIG_ROOT pointing at a different directory.
-		return nil, fmt.Errorf("rig path %q is outside controller City %q and cannot be mapped under /workspace", requestedRigRoot, ctrlCity)
+		// K8s workers only mount the controller City at /workspace. A session
+		// that works in the external rig itself would start in a different
+		// directory, so fail closed. One with its own work dir inside the City
+		// needs only the rig's identity and store, which have their own root.
+		if _, ok := relativeCityWorkDir(ctrlCity, cfg.WorkDir); !ok {
+			return nil, fmt.Errorf("rig path %q is outside controller City %q and cannot be mapped under /workspace; give the agent a work_dir inside the City", requestedRigRoot, ctrlCity)
+		}
+		if rigName != filepath.Base(rigName) || rigName == ".." || rigName == "." {
+			return nil, fmt.Errorf("rig name %q cannot name a pod directory", rigName)
+		}
+		podRigRoot = podExternalRigsRoot + "/" + rigName
 	}
 	suspension, err := suspensionstate.Load(fsys.OSFS{}, ctrlCity)
 	if err != nil {

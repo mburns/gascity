@@ -145,6 +145,22 @@ func TestResolveTemplateCarriesSelectedAndCityK8SIdentities(t *testing.T) {
 		}
 	})
 
+	t.Run("tmux transport under hybrid receives pod store identity", func(t *testing.T) {
+		agent := &config.Agent{Name: "mayor", Scope: "city", Provider: "test", Session: "tmux"}
+		p := params()
+		p.sessionProvider = "hybrid"
+		tp, err := resolveTemplate(p, agent, agent.QualifiedName(), nil)
+		if err != nil {
+			t.Fatalf("resolveTemplate: %v", err)
+		}
+		if got := tp.Env["GC_STORE_ROOT"]; got != cityPath {
+			t.Errorf("GC_STORE_ROOT = %q, want %q", got, cityPath)
+		}
+		if tp.EffectiveSessionProvider != "hybrid" {
+			t.Errorf("EffectiveSessionProvider = %q, want hybrid", tp.EffectiveSessionProvider)
+		}
+	})
+
 	t.Run("HQ worker receives HQ identity", func(t *testing.T) {
 		agent := &config.Agent{Name: "mayor", Scope: "city", Provider: "test"}
 		tp, err := resolveTemplate(params(), agent, agent.QualifiedName(), nil)

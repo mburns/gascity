@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +187,123 @@ case "$1" in is-running) echo false ;; *) exit 2 ;; esac
 	}
 	if !strings.Contains(string(data), "is-running") {
 		t.Errorf("ops log = %q, want is-running op routed to the declared command", data)
+	}
+}
+
+func TestRuntimeRegistryForCity_HybridUsesConfiguredRuntimes(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ops.log")
+	script := writeRPPScript(t, fmt.Sprintf(`echo "$1" >> %q
+case "$1" in is-running) echo false ;; *) exit 2 ;; esac
+`, marker))
+
+	cfg := &config.City{
+		Runtimes: map[string]config.DiscoveredRuntime{
+			"rex": {Name: "rex", Command: script, PackName: "rex", PackDir: filepath.Dir(script)},
+		},
+		Session: config.SessionConfig{
+			Provider:    "hybrid",
+			Hybrid:      config.HybridConfig{Local: "rex", Remote: "fake"},
+			RemoteMatch: "pc-",
+		},
+	}
+	reg, err := runtimeRegistryForCity(cfg)
+	if err != nil {
+		t.Fatalf("runtimeRegistryForCity: %v", err)
+	}
+	sp, err := reg.New("hybrid", cfg.Session, "city", t.TempDir())
+	if err != nil {
+		t.Fatalf("New(hybrid): %v", err)
+	}
+	assertProviderPkg(t, sp, "hybrid")
+
+	_ = sp.IsRunning("laptop-session")
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("configured local runtime was never invoked: %v", err)
+	}
+	if !strings.Contains(string(data), "is-running") {
+		t.Errorf("ops log = %q, want is-running routed to rex", data)
+	}
+
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	_ = sp.IsRunning("pc-session")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("remote session should not invoke the local rex runtime, got err=%v", err)
+	}
+}
+
+// Any unknown name builds tmux elsewhere (RUNTIME-SEL-006). For a hybrid
+// backend that would run remote sessions on the controller's host, unreported.
+func TestRuntimeRegistryForCity_HybridRejectsBadBackends(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hybrid config.HybridConfig
+		want   string
+	}{
+		{"local is hybrid", config.HybridConfig{Local: "hybrid"}, "local"},
+		{"remote is hybrid", config.HybridConfig{Remote: "hybrid"}, "remote"},
+		{"local is unknown", config.HybridConfig{Local: "rex"}, "local"},
+		{"remote is mistyped", config.HybridConfig{Remote: "k8"}, "remote"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := runtimeRegistryForCity(&config.City{Session: config.SessionConfig{Provider: "hybrid", Hybrid: tc.hybrid}})
+			if err == nil || !strings.Contains(err.Error(), "[session.hybrid] "+tc.want) {
+				t.Errorf("error = %v, want one that names [session.hybrid] %s", err, tc.want)
+			}
+		})
+	}
+	valid := &config.City{Session: config.SessionConfig{Hybrid: config.HybridConfig{Local: "tmux", Remote: "ssh:user@host"}}}
+	if _, err := runtimeRegistryForCity(valid); err != nil {
+		t.Errorf("a prefix selection as backend: %v", err)
+	}
+}
+
+func TestLoadCityConfig_RejectsUnknownHybridBackend(t *testing.T) {
+	cityDir := t.TempDir()
+	cityToml := "[workspace]\nname = \"hybrid-city\"\n\n[session]\nprovider = \"hybrid\"\n\n[session.hybrid]\nremote = \"k8\"\n"
+	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(cityToml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCityConfig(cityDir, io.Discard); err == nil || !strings.Contains(err.Error(), `remote = "k8"`) {
+		t.Errorf("loadCityConfig error = %v, want the mistyped backend named", err)
+	}
+}
+
+func TestLoadCityConfig_HybridRuntimeSelection(t *testing.T) {
+	cityDir := t.TempDir()
+	cityToml := `
+[workspace]
+name = "hybrid-city"
+
+[session]
+provider = "hybrid"
+
+[session.hybrid]
+local = "subprocess"
+remote = "k8s"
+
+[session.k8s]
+scratch_memory = "12Gi"
+stage_exclude = ["node_modules", "/checkouts"]
+`
+	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(cityToml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadCityConfig(cityDir, io.Discard)
+	if err != nil {
+		t.Fatalf("loadCityConfig: %v", err)
+	}
+	if got := cfg.Session.Hybrid.LocalRuntime(); got != "subprocess" {
+		t.Errorf("local runtime = %q, want subprocess", got)
+	}
+	settings := k8sPodSettingsFromConfig(cfg.Session.K8s)
+	if settings.ScratchMemory != "12Gi" || !slices.Equal(settings.StageExclude, []string{"node_modules", "/checkouts"}) {
+		t.Errorf("pod settings = %+v, want scratch_memory and stage_exclude from city.toml", settings)
+	}
+	if got := cfg.Session.Hybrid.RemoteRuntime(); got != "k8s" {
+		t.Errorf("remote runtime = %q, want k8s", got)
 	}
 }
 
@@ -517,6 +636,58 @@ func TestK8sSecretProjectionChanged(t *testing.T) {
 	}
 }
 
+// A reload keeps the running provider unless something it was built from
+// changed, so a setting missing here is ignored until the next restart.
+func TestSessionProviderRebuildNeeded_PodSettingsAndHybridBackends(t *testing.T) {
+	base := func() *config.City {
+		return &config.City{
+			Runtimes: map[string]config.DiscoveredRuntime{"rex": {Name: "rex", Command: "/bin/rex"}},
+			Session: config.SessionConfig{
+				Hybrid: config.HybridConfig{Local: "rex"},
+				K8s:    config.K8sConfig{Image: "worker:1", StageExclude: []string{"node_modules"}},
+			},
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		provider string
+		change   func(*config.City)
+		want     bool
+		summary  string
+	}{
+		{"nothing changed", "hybrid", func(*config.City) {}, false, ""},
+		{"image under k8s", "k8s", func(c *config.City) { c.Session.K8s.Image = "worker:2" }, true, "pod settings"},
+		{"image under hybrid", "hybrid", func(c *config.City) { c.Session.K8s.Image = "worker:2" }, true, "pod settings"},
+		{"memory limit", "k8s", func(c *config.City) { c.Session.K8s.MemLimit = "24Gi" }, true, "pod settings"},
+		{"scratch memory", "k8s", func(c *config.City) { c.Session.K8s.ScratchMemory = "12Gi" }, true, "pod settings"},
+		{"stage exclude", "k8s", func(c *config.City) { c.Session.K8s.StageExclude = []string{"node_modules", "/x"} }, true, "pod settings"},
+		{"image under tmux", "tmux", func(c *config.City) { c.Session.K8s.Image = "worker:2" }, false, ""},
+		{"hybrid remote", "hybrid", func(c *config.City) { c.Session.Hybrid.Remote = "fake" }, true, "backends"},
+		{"hybrid default spelled out", "hybrid", func(c *config.City) { c.Session.Hybrid.Remote = "k8s" }, false, ""},
+		{"pack command behind hybrid", "hybrid", func(c *config.City) {
+			c.Runtimes["rex"] = config.DiscoveredRuntime{Name: "rex", Command: "/bin/rex2"}
+		}, true, "backends"},
+		{"hybrid backends under k8s", "k8s", func(c *config.City) { c.Session.Hybrid.Local = "tmux" }, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldCfg, newCfg := base(), base()
+			tc.change(newCfg)
+			if got := sessionProviderRebuildNeeded(oldCfg, newCfg, tc.provider, tc.provider); got != tc.want {
+				t.Fatalf("sessionProviderRebuildNeeded = %v, want %v", got, tc.want)
+			}
+			old := sessionLegs{base: runtime.NewFake()}
+			if carried := carriedSessionLegs(old, oldCfg, newCfg, tc.provider, tc.provider).base != nil; carried == tc.want {
+				t.Errorf("running base carried = %v, want %v", carried, !tc.want)
+			}
+			if tc.want {
+				if got := providerSwapSummaryFor(oldCfg, newCfg, tc.provider, tc.provider, false); !strings.Contains(got, tc.summary) {
+					t.Errorf("summary = %q, want it to say %q", got, tc.summary)
+				}
+			}
+		})
+	}
+}
+
 func TestK8sPodIdentityChanged(t *testing.T) {
 	city := func(runAsUser, runAsGroup, fsGroup *int64) *config.City {
 		return &config.City{Session: config.SessionConfig{K8s: config.K8sConfig{RunAsUser: runAsUser, RunAsGroup: runAsGroup, FSGroup: fsGroup}}}
@@ -560,10 +731,17 @@ func TestK8sSecretProjectionReachesBuiltinAndHybridProviders(t *testing.T) {
 
 	wantEnv := []runtime.K8sSecretEnv{{Name: "SERVICE_TOKEN", Secret: "service-auth", Key: "token"}}
 	wantMounts := []runtime.K8sSecretMount{{Secret: "service-files", MountPath: "/run/service"}}
+	wantSettings := sessionk8s.PodSettings{
+		Namespace: "agents", Image: "registry.example/worker:1", Context: "lab",
+		CPURequest: "250m", MemRequest: "512Mi", CPULimit: "3", MemLimit: "6Gi", Prebaked: true,
+	}
 	var calls int
 	runAsUser, runAsGroup, fsGroup := int64(12345), int64(2000), int64(1001)
-	newSeamBackedK8sProvider = func(podSecurity sessionk8s.PodSecurityConfig, env []runtime.K8sSecretEnv, mounts []runtime.K8sSecretMount, cityName string) (runtime.Provider, error) {
+	newSeamBackedK8sProvider = func(settings sessionk8s.PodSettings, podSecurity sessionk8s.PodSecurityConfig, env []runtime.K8sSecretEnv, mounts []runtime.K8sSecretMount, cityName string) (runtime.Provider, error) {
 		calls++
+		if !reflect.DeepEqual(settings, wantSettings) {
+			t.Errorf("K8s constructor call %d settings = %+v, want %+v", calls, settings, wantSettings)
+		}
 		if podSecurity.RunAsUser == nil || *podSecurity.RunAsUser != runAsUser ||
 			podSecurity.RunAsGroup == nil || *podSecurity.RunAsGroup != runAsGroup ||
 			podSecurity.FSGroup == nil || *podSecurity.FSGroup != fsGroup {
@@ -582,6 +760,8 @@ func TestK8sSecretProjectionReachesBuiltinAndHybridProviders(t *testing.T) {
 	}
 
 	sc := config.SessionConfig{RemoteMatch: "remote", K8s: config.K8sConfig{
+		Namespace: "agents", Image: "registry.example/worker:1", Context: "lab",
+		CPURequest: "250m", MemRequest: "512Mi", CPULimit: "3", MemLimit: "6Gi", Prebaked: true,
 		SecretEnv:    []config.K8sSecretEnv{{Name: "SERVICE_TOKEN", Secret: "service-auth", Key: "token"}},
 		SecretMounts: []config.K8sSecretMount{{Secret: "service-files", MountPath: "/run/service"}},
 		RunAsUser:    &runAsUser,

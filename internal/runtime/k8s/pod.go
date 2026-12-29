@@ -297,7 +297,35 @@ func controllerStoreRoot(cfg runtime.Config) string {
 	return storeRoot
 }
 
+// podExternalRigsRoot holds, by rig name, the pod-side root of a rig whose
+// controller path is outside the City. Only the rig's store files are staged
+// there; the session works in its own work dir.
+const podExternalRigsRoot = podWorkspaceRoot + "/external-rigs"
+
+// remapExternalRigPathToPod maps a path at or below the session's rig root to
+// the pod when that rig is outside the City. Every other path returns ok=false.
+func remapExternalRigPathToPod(val string, cfgEnv map[string]string) (string, bool) {
+	val = strings.TrimSpace(val)
+	rigName := strings.TrimSpace(cfgEnv["GC_RIG"])
+	rigRoot := strings.TrimSpace(cfgEnv["GC_RIG_ROOT"])
+	ctrlCity := controllerCityPath(cfgEnv)
+	if rigName == "" || ctrlCity == "" || !filepath.IsAbs(rigRoot) || !filepath.IsAbs(val) {
+		return "", false
+	}
+	if rel, err := filepath.Rel(filepath.Clean(ctrlCity), filepath.Clean(rigRoot)); err != nil || filepath.IsLocal(rel) {
+		return "", false
+	}
+	rel, err := filepath.Rel(filepath.Clean(rigRoot), filepath.Clean(val))
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	return path.Join(podExternalRigsRoot, rigName, filepath.ToSlash(rel)), true
+}
+
 func projectedPodStoreRoot(cfg runtime.Config, podWorkDir string) string {
+	if storeRoot, ok := remapExternalRigPathToPod(controllerStoreRoot(cfg), cfg.Env); ok {
+		return storeRoot
+	}
 	storeRoot := remapControllerPathToPod(controllerStoreRoot(cfg), controllerCityPath(cfg.Env))
 	if storeRoot == "" {
 		return podWorkDir
@@ -580,13 +608,24 @@ func buildPod(name string, cfg runtime.Config, p *Provider) (*corev1.Pod, error)
 	// When prebaked, skip the ws EmptyDir — it would shadow baked image content.
 	var mainVolMounts []corev1.VolumeMount
 	var volumes []corev1.Volume
+	scratch, err := scratchVolumeSource(p.scratchMemory)
+	if err != nil {
+		return nil, err
+	}
+	if p.scratchMemory != "" {
+		// Builds and tests also write their temporary files here.
+		mainVolMounts = append(mainVolMounts, corev1.VolumeMount{
+			Name: "tmp", MountPath: "/tmp",
+		})
+		volumes = append(volumes, corev1.Volume{Name: "tmp", VolumeSource: scratch})
+	}
 
 	if !p.prebaked {
 		mainVolMounts = append(mainVolMounts, corev1.VolumeMount{
 			Name: "ws", MountPath: "/workspace",
 		})
 		volumes = append(volumes, corev1.Volume{
-			Name: "ws", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			Name: "ws", VolumeSource: scratch,
 		})
 	}
 
@@ -620,7 +659,7 @@ func buildPod(name string, cfg runtime.Config, p *Provider) (*corev1.Pod, error)
 		})
 		volumes = append(volumes, corev1.Volume{
 			Name:         "city",
-			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			VolumeSource: scratch,
 		})
 	}
 
@@ -846,9 +885,17 @@ func buildPodEnvWithSecretEnv(cfgEnv map[string]string, podWorkDir, managedServi
 		case "GC_CONTROL_DISPATCHER_TRACE_DEFAULT", "GC_PACK_STATE_DIR":
 			val = projectControllerRuntimePathToPod(val, ctrlCity, ctrlRuntimeDir, podRuntimeDir)
 		case "GC_RIG_ROOT":
-			val = remapRigRootToPod(val, ctrlCity)
+			if mapped, ok := remapExternalRigPathToPod(val, cfgEnv); ok {
+				val = mapped
+			} else {
+				val = remapRigRootToPod(val, ctrlCity)
+			}
 		case "GC_STORE_ROOT", "GC_BEADS_SCOPE_ROOT", "BEADS_DIR", "GT_ROOT", "GC_PACK_DIR":
-			val = remapControllerPathToPod(val, ctrlCity)
+			if mapped, ok := remapExternalRigPathToPod(val, cfgEnv); ok {
+				val = mapped
+			} else {
+				val = remapControllerPathToPod(val, ctrlCity)
+			}
 		}
 		env = append(env, corev1.EnvVar{Name: k, Value: val})
 	}
@@ -1003,6 +1050,24 @@ func buildResources(p *Provider) (corev1.ResourceRequirements, error) {
 		}
 	}
 	return req, nil
+}
+
+// scratchVolumeSource returns the source of a volume that lives as long as the
+// pod: in memory up to size, or on the node's disk when size is empty.
+func scratchVolumeSource(size string) (corev1.VolumeSource, error) {
+	if size == "" {
+		return corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}, nil
+	}
+	limit, err := resource.ParseQuantity(size)
+	if err != nil {
+		return corev1.VolumeSource{}, fmt.Errorf("[session.k8s] scratch_memory %q: %w", size, err)
+	}
+	if limit.Sign() <= 0 {
+		return corev1.VolumeSource{}, fmt.Errorf("[session.k8s] scratch_memory %q: want a size above zero", size)
+	}
+	return corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+		Medium: corev1.StorageMediumMemory, SizeLimit: &limit,
+	}}, nil
 }
 
 func boolPtr(b bool) *bool { return &b }

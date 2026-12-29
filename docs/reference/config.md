@@ -542,6 +542,15 @@ GitHubPRMonitorPatch modifies an existing GitHub PR readiness monitor by name.
 | `poll_interval` | string |  |  | PollInterval overrides the optional polling cadence. |
 | `merge_queue` | string |  |  | MergeQueuePolicy overrides merge-queue signal handling. Enum: `ignore`, `observe`, `repair` |
 
+## HybridConfig
+
+HybridConfig selects the local and remote runtime providers used by the hybrid session provider.
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `local` | string |  | `tmux` | Local is the runtime selection name for sessions that stay local. Empty defaults to "tmux". |
+| `remote` | string |  | `k8s` | Remote is the runtime selection name for sessions routed remotely. Empty defaults to "k8s". |
+
 ## Import
 
 Import defines a named import of another pack.
@@ -568,6 +577,8 @@ K8sConfig holds native K8s session provider settings; identity fields run_as_use
 | `mem_request` | string |  | `1Gi` | MemRequest is the pod memory request. Default: "1Gi". |
 | `cpu_limit` | string |  | `2` | CPULimit is the pod CPU limit. Default: "2". |
 | `mem_limit` | string |  | `4Gi` | MemLimit is the pod memory limit. Default: "4Gi". |
+| `scratch_memory` | string |  |  | ScratchMemory, such as "12Gi", keeps the pod's workspace, its copy of the city and /tmp in memory, each up to this size, so that builds and tests do not write to the node's disk. What they hold counts toward mem_limit. When unset, they are on the node's disk. |
+| `stage_exclude` | []string |  |  | StageExclude names city content to leave out of agent pods, on top of the controller state that is never copied. The whole city is uploaded at every pod start, so exclude what agents in pods do not use. As in a gitignore file, a name without a slash matches at any depth ("node_modules") and one with a slash is a path from the city root ("/laptop"). Wildcards are not supported. |
 | `prebaked` | boolean |  |  | Prebaked skips init container staging and EmptyDir volumes when true. Use with images built by `gc build-image` that have city content baked in. |
 | `secret_env` | []K8sSecretEnv |  |  | SecretEnv projects Kubernetes Secret keys into named container env vars. A non-empty list replaces the default GITHUB_TOKEN projection. |
 | `secret_mounts` | []K8sSecretMount |  |  | SecretMounts mounts Kubernetes Secrets read-only into the agent container. A non-empty list replaces the default claude-credentials mount. |
@@ -935,6 +946,7 @@ SessionConfig holds session provider settings.
 | `provider` | string |  |  | Provider selects the session backend: "fake", "fail", "subprocess", "acp", "exec:&lt;script&gt;", "k8s", or "" (default: tmux). |
 | `k8s` | K8sConfig |  |  | K8s holds Kubernetes-specific settings for the native K8s provider. Pods never inherit the controller's own HOME, PATH, USER, LOGNAME, XDG_*, GC_HOME or GC_BIN; set one for pods in [workspace.env] or [agent.env]. |
 | `acp` | ACPSessionConfig |  |  | ACP holds settings for the ACP (Agent Client Protocol) session provider. |
+| `hybrid` | HybridConfig |  |  | Hybrid holds backend selection settings for the hybrid session provider. |
 | `setup_timeout` | string |  | `10s` | SetupTimeout is the per-command/script timeout for session setup and pre_start commands. Duration string (e.g., "10s", "30s"). Defaults to "10s". |
 | `setup_max_timeout` | string |  |  | SetupMaxTimeout enables an activity-aware budget for session setup and pre_start commands. When set (e.g. "10m"), a setup command is no longer killed after setup_timeout of wall clock; instead setup_timeout bounds how long it may run without producing output (idle budget) and setup_max_timeout bounds its total runtime regardless of output (the runaway ceiling). A slow but healthy command — a large worktree checkout streaming progress — survives, while a hung one still dies after setup_timeout of silence. Duration string. Empty (the default) keeps the fixed setup_timeout deadline. |
 | `nudge_ready_timeout` | string |  | `10s` | NudgeReadyTimeout is how long to wait for the agent to be ready before sending nudge text. Duration string. Defaults to "10s". |
@@ -948,7 +960,7 @@ SessionConfig holds session provider settings.
 | `claim_holder_stall_timeout` | string |  |  | ClaimHolderStallTimeout, when set, enables progress-aware recycling of a desired, alive session that holds in-progress work but has stopped making progress. Because recycling a claim-holder interrupts work, set this above the longest legitimate quiet period. Values below 5m are clamped to 5m. Duration string (e.g. "20m"). Unset/zero disables it. Legacy only: deprecated and ignored under the v2 reconciler, whose work ladder replaces it. |
 | `escalation_to` | string |  |  | EscalationTo is the mail address that receives one escalation per continuous stall episode (the stalled in_progress bead alarm). Optional: when empty the alarm is log-only and nothing is sent. It is never defaulted to a role. |
 | `socket` | string |  |  | Socket specifies the tmux socket name for per-city isolation. When set, tmux commands connect to a dedicated server: "tmux -L &lt;socket&gt;" normally, or "tmux -S &lt;path&gt;" with the path pinned from $TMUX when gc runs in a pane of that same server, so a pane whose TMUX_TMPDIR differs from the controller's still reaches the server hosting it. When empty, defaults to the city name (workspace.name) — giving every city its own tmux server automatically. Set explicitly to override. |
-| `remote_match` | string |  |  | RemoteMatch is a substring pattern for the hybrid provider to route sessions to the remote (K8s) backend. Sessions whose names contain this pattern go to K8s; all others stay local (tmux). Overridden by the GC_HYBRID_REMOTE_MATCH env var if set. |
+| `remote_match` | string |  |  | RemoteMatch is a substring pattern for the hybrid provider to route sessions to the remote backend. Sessions whose names contain this pattern go to the remote runtime; all others stay on the local runtime. Overridden by the GC_HYBRID_REMOTE_MATCH env var if set. |
 | `program_status` | string |  | `off` | ProgramStatus is the city switch for OSC 7501 program status. "off" (the default) changes nothing. "shadow" arms capture on declared providers ([providers.&lt;p&gt;.program_status]) and compares readings without changing any decision. "on" lets valid readings decide. Enum: `off`, `shadow`, `on` |
 
 ## SessionSleepConfig
