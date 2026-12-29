@@ -187,7 +187,7 @@ func validatePackRuntimeRegistrations(cfg *config.City) error {
 // resolution so the tmux fallback can never swallow a declared name
 // (RUNTIME-SEL-006).
 func runtimeRegistryForCity(cfg *config.City) (*registry.Registry, error) {
-	if cfg == nil || len(cfg.Runtimes) == 0 {
+	if cfg == nil || (len(cfg.Runtimes) == 0 && cfg.Session.Hybrid.Local == "" && cfg.Session.Hybrid.Remote == "") {
 		return runtimeRegistry, nil
 	}
 	r := runtimeRegistry.Clone()
@@ -205,6 +205,24 @@ func runtimeRegistryForCity(cfg *config.City) (*registry.Registry, error) {
 		})); err != nil {
 			return nil, fmt.Errorf("pack %q: %w", rt.PackName, err)
 		}
+	}
+	// The tmux fallback must not swallow a mistyped backend: sessions meant for
+	// a cluster would run on the controller's host without an error.
+	for _, backend := range []struct{ key, name string }{
+		{"local", cfg.Session.Hybrid.LocalRuntime()},
+		{"remote", cfg.Session.Hybrid.RemoteRuntime()},
+	} {
+		if backend.name == "hybrid" {
+			return nil, fmt.Errorf("[session.hybrid] %s must not be %q", backend.key, backend.name)
+		}
+		if !r.Resolves(backend.name) {
+			return nil, fmt.Errorf("[session.hybrid] %s = %q: %w: want a builtin runtime or one a pack declares in [runtimes.<name>]", backend.key, backend.name, registry.ErrUnknownRuntime)
+		}
+	}
+	if err := r.Replace("hybrid", func(_ string, sc config.SessionConfig, cityName, cityPath string) (runtime.Provider, error) {
+		return newHybridProviderWithRegistry(r, sc, cityName, cityPath)
+	}); err != nil {
+		return nil, err
 	}
 	return r, nil
 }
@@ -251,6 +269,17 @@ func k8sPodIdentityChanged(oldCfg, newCfg *config.City, name string) bool {
 		!int64PtrEqual(oldK8s.FSGroup, newK8s.FSGroup)
 }
 
+// hybridBackendsChanged reports whether a reload changes which runtimes the
+// hybrid provider routes to, or the pack declaration behind one of them.
+func hybridBackendsChanged(oldCfg, newCfg *config.City, name string) bool {
+	if oldCfg == nil || newCfg == nil || name != "hybrid" {
+		return false
+	}
+	local, remote := newCfg.Session.Hybrid.LocalRuntime(), newCfg.Session.Hybrid.RemoteRuntime()
+	return local != oldCfg.Session.Hybrid.LocalRuntime() || remote != oldCfg.Session.Hybrid.RemoteRuntime() ||
+		packRuntimeDeclarationChanged(oldCfg, newCfg, local) || packRuntimeDeclarationChanged(oldCfg, newCfg, remote)
+}
+
 // int64PtrEqual reports whether two optional values are both unset or both
 // set to the same value.
 func int64PtrEqual(a, b *int64) bool {
@@ -262,14 +291,15 @@ func int64PtrEqual(a, b *int64) bool {
 
 // sessionProviderRebuildNeeded reports whether a reload must rebuild the
 // session provider for reasons other than an ACP composition flip: the
-// selection name changed, the pack runtime declaration behind it changed, or
-// the k8s Secret projections or pod identity a k8s or hybrid provider
-// captured changed.
+// selection name changed, the pack runtime declaration or hybrid backends
+// behind it changed, or the k8s Secret projections or pod identity a k8s or
+// hybrid provider captured changed.
 func sessionProviderRebuildNeeded(oldCfg, newCfg *config.City, oldName, newName string) bool {
 	return oldName != newName ||
 		packRuntimeDeclarationChanged(oldCfg, newCfg, newName) ||
 		k8sSecretProjectionChanged(oldCfg, newCfg, newName) ||
-		k8sPodIdentityChanged(oldCfg, newCfg, newName)
+		k8sPodIdentityChanged(oldCfg, newCfg, newName) ||
+		hybridBackendsChanged(oldCfg, newCfg, newName)
 }
 
 // providerSwapSummaryFor describes a session provider swap for the reload
@@ -286,6 +316,8 @@ func providerSwapSummaryFor(oldCfg, newCfg *config.City, oldName, newName string
 		return fmt.Sprintf("%s secret projection changed", displayProviderName(newName))
 	case k8sPodIdentityChanged(oldCfg, newCfg, newName):
 		return fmt.Sprintf("%s pod identity changed", displayProviderName(newName))
+	case hybridBackendsChanged(oldCfg, newCfg, newName):
+		return fmt.Sprintf("%s backends changed", displayProviderName(newName))
 	default:
 		return fmt.Sprintf("%s runtime declaration changed", displayProviderName(newName))
 	}

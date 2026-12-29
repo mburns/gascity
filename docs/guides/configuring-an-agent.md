@@ -382,10 +382,25 @@ provider = "k8s"        # run every session in a Kubernetes pod
 ```
 
 Built-in runtime backends: `tmux` (local, default), `subprocess` (local,
-headless), `k8s` (pods), `ssh:user@host` (a remote box over SSH), and
+headless), `k8s` (pods), `hybrid` (some sessions local and some remote, chosen
+by name), `ssh:user@host` (a remote box over SSH), and
 `exec:<script>` (a pluggable [exec session pack](/reference/exec-session-provider)
 — this is how sandbox / micro-VM runtime packs plug in). `GC_SESSION=ssh:user@host`
 or `GC_SESSION=exec:<runtime-pack>` selects one without editing `city.toml`.
+
+To run only some agents remotely, use `hybrid`. Sessions whose name contains
+`remote_match` run on the remote runtime, the rest on the local one:
+
+```toml
+# city.toml
+[session]
+provider = "hybrid"
+remote_match = "pod"
+
+[session.hybrid]
+local = "tmux"      # the default
+remote = "k8s"      # the default; a runtime that a pack declares works too
+```
 
 > An agent that never needs interactive attach can set `attach = false` to let gc
 > pick a lighter runtime (subprocess) where the city allows it.

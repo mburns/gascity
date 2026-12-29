@@ -1338,6 +1338,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The hybrid provider's backends are configurable.** `[session.hybrid]` takes
+  a `local` and a `remote` runtime, builtin or declared by a pack; they default
+  to `tmux` and `k8s` as before. A name that does not exist is a config error.
+  Changing a backend replaces the running provider on reload, which stops its
+  sessions.
+
 - **gc recognizes a workspace connected to `bd serve` (backend `http`).** A
   city or rig whose `.beads/metadata.json` names backend `http` (a workspace
   `bd connect` converted) failed every env projection with an unknown-backend
