@@ -21,6 +21,14 @@ standalone use intact, but reject it when any UID, GID, or `fsGroup` is
 explicitly configured through TOML or `GC_K8S_*` environment overrides. Do not
 describe those Pods as Restricted-compatible.
 
+## Settings
+
+`[session.k8s]` reaches the provider as `PodSettings`; a set `GC_K8S_*` variable
+wins. The provider captures its settings when it is built, so a new field must
+also reach `k8sPodSettingsFromConfig` in `cmd/gc`. The reload check compares
+that struct, and a field it does not carry is ignored until the controller
+restarts.
+
 ## Pod informer (controller only)
 
 Five session-pod reads are served from one shared, namespaced pod informer
