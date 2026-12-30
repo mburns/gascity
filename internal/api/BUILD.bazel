@@ -418,6 +418,7 @@ go_test(
         "handler_session_submit_test.go",
         "handler_sessions_client_writes_test.go",
         "handler_sessions_closed_state_test.go",
+        "handler_sessions_latency_test.go",
         "handler_sessions_test.go",
         "handler_sling_bd_env_test.go",
         "handler_sling_beadid_other_test.go",

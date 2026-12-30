@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -385,9 +386,12 @@ func TestObservationShadowRecordedOnSessionReads(t *testing.T) {
 	busy := c.start(t, "busy", "default", t.TempDir(), runtime.ProgramWorking, toolTurnTranscript...)
 	silent := c.start(t, "silent", "default", t.TempDir(), runtime.ProgramIdle)
 	type pair struct{ scrape, program runtime.ProgramVerdict }
+	var gotMu sync.Mutex // the session list observes its sessions concurrently
 	var got []runtime.ProgramStatusComparison
 	c.fs.sp.ProgramShadowSink = func(cmp runtime.ProgramStatusComparison) {
 		if cmp.Point == runtime.ProgramPointObservation {
+			gotMu.Lock()
+			defer gotMu.Unlock()
 			got = append(got, cmp)
 		}
 	}

@@ -30,7 +30,7 @@ import (
 // lookup: its decoded rows still answer the rows they match, a row they do not
 // match resolves no work-store bead, since the missing rows may hold its
 // winning one, and the response reports the partial read the same way. One
-// request's row loop uses it sequentially.
+// request's rows may use it concurrently.
 //
 // The rows share their reads as well as the budget: each store is read at
 // most once per response, for all of its in_progress work (activeWorkSetQuery),
@@ -42,7 +42,15 @@ import (
 type activeWorkLookup struct {
 	ctx    context.Context
 	budget time.Duration
-	left   time.Duration
+	// backoff, when set, is the server's memory of stores whose live reads
+	// failed, shared across responses (activeWorkBackoff).
+	backoff *activeWorkBackoff
+
+	// mu guards the fields below. firstActive holds it across a store's read,
+	// so concurrent rows still read each store once and the budget counts that
+	// read once.
+	mu   sync.Mutex
+	left time.Duration
 	// err is the failure that fails the lookup; once set, no store is read.
 	err error
 	// reported is every failure the response reports: err, and any partial
@@ -51,9 +59,6 @@ type activeWorkLookup struct {
 	// sets holds each store's in_progress work as read once for this
 	// response, keyed by the rig name it was read through.
 	sets map[string]activeWorkSet
-	// backoff, when set, is the server's memory of stores whose live reads
-	// failed, shared across responses (activeWorkBackoff).
-	backoff *activeWorkBackoff
 }
 
 // activeWorkSet is one store's in_progress work, newest first, or ok false
@@ -94,6 +99,8 @@ func (s *Server) newActiveWorkLookup(ctx context.Context) *activeWorkLookup {
 // when a partial set does not hold assignee's work, since the rows the read
 // missed may.
 func (l *activeWorkLookup) firstActive(state State, st storeref.Stores, rig string, store beads.WorkStore, assignee string) (string, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	set, read := l.sets[rig]
 	if !read {
 		rows, ok, partial := l.list(state, st, rig, store, activeWorkSetQuery)
@@ -132,7 +139,7 @@ func (l *activeWorkLookup) firstActive(state State, st storeref.Stores, rig stri
 // skips fails the lookup; list then reports false. A read that returns a
 // partial result reports ok and partial with the rows that did decode: the
 // response reports it, but it neither fails the lookup nor backs the store
-// off, since the store answered.
+// off, since the store answered. Its caller holds l.mu.
 func (l *activeWorkLookup) list(state State, st storeref.Stores, rig string, store beads.WorkStore, query beads.ListQuery) (rows []beads.Bead, ok, partial bool) {
 	spent := l.budget - l.left
 	wait := l.left
