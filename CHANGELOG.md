@@ -1338,6 +1338,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Agent pods can keep their scratch space in memory.** `[session.k8s]
+  scratch_memory` puts the workspace, the copy of the city and `/tmp` in memory
+  instead of on the node's disk, each up to that size and counted toward
+  `mem_limit`. Agents that build and test all day can otherwise write more than
+  a terabyte a day.
+
 - **gc recognizes a workspace connected to `bd serve` (backend `http`).** A
   city or rig whose `.beads/metadata.json` names backend `http` (a workspace
   `bd connect` converted) failed every env projection with an unknown-backend

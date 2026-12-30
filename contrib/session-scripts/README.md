@@ -124,7 +124,9 @@ override them, and some settings exist only as variables:
 `GC_K8S_NAMESPACE` (default `gc`), `GC_K8S_IMAGE` (required to start a
 session), `GC_K8S_CONTEXT`, `GC_K8S_SERVICE_ACCOUNT`, `GC_K8S_PREBAKED`, the
 resources `GC_K8S_CPU_REQUEST` (default `500m`), `GC_K8S_MEM_REQUEST` (`1Gi`),
-`GC_K8S_CPU_LIMIT` (`2`) and `GC_K8S_MEM_LIMIT` (`4Gi`), the JSON-valued
+`GC_K8S_CPU_LIMIT` (`2`) and `GC_K8S_MEM_LIMIT` (`4Gi`),
+`GC_K8S_SCRATCH_MEMORY` (unset: scratch volumes are on the node's disk), the
+JSON-valued
 `GC_K8S_NODE_SELECTOR`, `GC_K8S_TOLERATIONS` and `GC_K8S_AFFINITY`, and
 `GC_K8S_PRIORITY_CLASS_NAME`.
 

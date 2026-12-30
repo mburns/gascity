@@ -59,6 +59,7 @@ namespace = "gc"
 # mem_request = "1Gi"
 # cpu_limit = "2"
 # mem_limit = "4Gi"
+# scratch_memory = "2Gi"           # keep the workspace, city copy and /tmp in memory, each up to this size
 # prebaked = true                  # skip init container + staging (use with gc build-image)
 # run_as_user = 23456              # optional UID; unset lets cluster admission choose
 # run_as_group = 0                  # optional primary GID

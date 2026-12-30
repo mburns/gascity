@@ -531,6 +531,7 @@ func TestSessionProviderRebuildNeeded_K8sPodSettings(t *testing.T) {
 		{"image under hybrid", "hybrid", func(c *config.K8sConfig) { c.Image = "worker:2" }, true},
 		{"namespace", "k8s", func(c *config.K8sConfig) { c.Namespace = "agents" }, true},
 		{"memory limit", "k8s", func(c *config.K8sConfig) { c.MemLimit = "24Gi" }, true},
+		{"scratch memory", "k8s", func(c *config.K8sConfig) { c.ScratchMemory = "12Gi" }, true},
 		{"image under tmux", "tmux", func(c *config.K8sConfig) { c.Image = "worker:2" }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
