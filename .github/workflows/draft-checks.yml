@@ -1,0 +1,74 @@
+name: draft checks
+# Throwaway, on this fork only: the pull request checklist for each draft branch.
+# bazel.yml cannot run here, because a fork's runners lack the ICU 74 runtime.
+on:
+  push:
+    branches: [ci/draft-checks]
+permissions:
+  contents: read
+concurrency:
+  group: draft-checks
+  cancel-in-progress: true
+jobs:
+  check:
+    name: ${{ matrix.lane }} ${{ matrix.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 18
+      matrix:
+        lane: [check, acceptance, integration]
+        ref:
+          - main
+          - fix/k8s-session-settings
+          - fix/k8s-stage-without-controller-state
+          - feat/hybrid-backends
+          - fix/session-tmux-transport-in-pods
+          - feat/k8s-external-rigs
+          - fix/control-dispatcher-rig-cap
+          - feat/k8s-stage-exclude
+          - feat/k8s-scratch-memory
+          - docs/agents-on-kubernetes
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Host runtime and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libicu74 tmux lsof openssh-client
+          sudo fallocate -l 12G /mnt/swap2 && sudo chmod 600 /mnt/swap2 && sudo mkswap /mnt/swap2 && sudo swapon /mnt/swap2
+          mkdir -p /tmp/bt
+      - uses: ./.github/actions/setup-bazel
+        env:
+          BAZEL_FORK_CACHE: "true"
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: '[ -x /usr/local/go/bin/go ] || { sudo rm -rf /usr/local/go; sudo ln -s "$(go env GOROOT)" /usr/local/go; }'
+      - name: Run
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          set -o pipefail
+          case "$LANE" in
+            check)
+              make check-release-dist-ignore check-routed-test-rows check-split-topology-rows check-residency-boundary
+              bazel test --config=ci --keep_going //... ;;
+            acceptance)
+              bazel test --config=ci --config=acceptance --keep_going //test/acceptance:acceptance_test ;;
+            integration)
+              bazel test --config=ci --config=integration --keep_going //test:integration_packages //test/integration:integration_smoke_test ;;
+          esac 2>&1 | tee /tmp/run.log | grep -vE '^\[[0-9,]+ / ' || rc=$?
+          {
+            echo "### $LANE ${{ matrix.ref }}: exit ${rc:-0}"
+            echo '```'
+            grep -E '^Executed|^//.*(FAILED|TIMEOUT|NO STATUS)|^ *--- FAIL' /tmp/run.log | sort -u | head -60
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "${rc:-0}"
