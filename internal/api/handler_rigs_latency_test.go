@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,6 +52,71 @@ func rigListLatencyFleet(t *testing.T, state *fakeState, sp *runtime.Fake, rigs,
 		}
 	}
 	return running
+}
+
+// rendezvousProvider holds each session's "suspended" read until want
+// sessions are reading theirs, or the test gives up.
+type rendezvousProvider struct {
+	*runtime.Fake
+	want   int
+	giveUp <-chan struct{}
+
+	mu      sync.Mutex
+	reading int
+	all     chan struct{}
+}
+
+func (p *rendezvousProvider) GetMeta(name, key string) (string, error) {
+	if key == "suspended" {
+		p.mu.Lock()
+		p.reading++
+		if p.reading == p.want {
+			close(p.all)
+		}
+		p.mu.Unlock()
+		select {
+		case <-p.all:
+		case <-p.giveUp:
+		}
+	}
+	return p.Fake.GetMeta(name, key)
+}
+
+// TestRigListObservesRunningSessionsConcurrently guards GET /rigs on a remote
+// runtime, where every provider read is a round trip: observing the running
+// sessions of every rig one after another took 25 s for 8 Kubernetes pods.
+// Each session's read here returns only once all of them are in flight.
+func TestRigListObservesRunningSessionsConcurrently(t *testing.T) {
+	const rigs, agentsPerRig, runningPerRig = 3, 5, 2
+	base := newFakeState(t)
+	fake := runtime.NewFake()
+	running := rigListLatencyFleet(t, base, fake, rigs, agentsPerRig, runningPerRig)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sp := &rendezvousProvider{Fake: fake, want: len(running), giveUp: ctx.Done(), all: make(chan struct{})}
+	state := &sessionProviderOverrideState{fakeState: base, provider: sp}
+	h := newTestCityHandler(t, state)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", cityURL(state, "/rigs"), nil))
+
+	if ctx.Err() != nil {
+		t.Fatalf("GET /rigs did not observe its %d running sessions concurrently", len(running))
+	}
+	var resp struct {
+		Items []rigResponse `json:"items"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Items) != rigs {
+		t.Fatalf("rigs = %d, want %d", len(resp.Items), rigs)
+	}
+	for i, rig := range resp.Items {
+		if want := fmt.Sprintf("rig%d", i); rig.Name != want || rig.AgentCount != agentsPerRig || rig.RunningCount != runningPerRig {
+			t.Errorf("rig %d: name=%s agents=%d running=%d, want %s/%d/%d", i, rig.Name, rig.AgentCount, rig.RunningCount, want, agentsPerRig, runningPerRig)
+		}
+	}
 }
 
 // TestRigListLatencyBudget guards the cost of GET /rigs on a large fleet:
@@ -121,11 +187,10 @@ func TestRigListLatencyBudget(t *testing.T) {
 					t.Errorf("GET /rigs called %s on stopped session %q under an attested listing", call.Method, call.Name)
 				}
 			}
-			// One "suspended" read per running row for its observation, and
-			// one per rig for the suspension check, which stops at the rig's
-			// first row that is not suspended.
-			if most := len(running) + rigs; metaReads > most {
-				t.Errorf("GET /rigs made %d metadata reads, want at most %d (one per running session and one per rig)", metaReads, most)
+			// One "suspended" read per running row: the suspension check
+			// reuses the row's observation.
+			if most := len(running); metaReads > most {
+				t.Errorf("GET /rigs made %d metadata reads, want at most %d (one per running session)", metaReads, most)
 			}
 			if cost := elapsed + time.Duration(metaReads)*rigListMetaCost; cost >= rigListLatencyBudget {
 				t.Errorf("GET /rigs cost %s for %d agent rows (%s handler + %d metadata reads at %s), budget %s", cost.Round(time.Millisecond), rigs*agentsPerRig, elapsed.Round(time.Millisecond), metaReads, rigListMetaCost, rigListLatencyBudget)
