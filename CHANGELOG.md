@@ -1872,6 +1872,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A rig's control dispatcher no longer uses up the rig's session cap.** With
+  `max_active_sessions = 1` on the rig it took the only slot, then waited for a
+  step that no worker could be started for.
+
 - **`gc bd` reads the `--assignee`, `--set-metadata` and `--metadata` values
   bd's command parses wherever they are written.** bd's command parses flags
   written before the verb as well as after it, so `gc bd --assignee cairn/
