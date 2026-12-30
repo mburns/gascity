@@ -188,6 +188,157 @@ case "$1" in is-running) echo false ;; *) exit 2 ;; esac
 	}
 }
 
+func TestRuntimeRegistryForCity_HybridUsesConfiguredRuntimes(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ops.log")
+	script := writeRPPScript(t, fmt.Sprintf(`echo "$1" >> %q
+case "$1" in is-running) echo false ;; *) exit 2 ;; esac
+`, marker))
+
+	cfg := &config.City{
+		Runtimes: map[string]config.DiscoveredRuntime{
+			"rex": {Name: "rex", Command: script, PackName: "rex", PackDir: filepath.Dir(script)},
+		},
+		Session: config.SessionConfig{
+			Provider:    "hybrid",
+			Hybrid:      config.HybridConfig{Local: "rex", Remote: "fake"},
+			RemoteMatch: "pc-",
+		},
+	}
+	reg, err := runtimeRegistryForCity(cfg)
+	if err != nil {
+		t.Fatalf("runtimeRegistryForCity: %v", err)
+	}
+	sp, err := reg.New("hybrid", cfg.Session, "city", t.TempDir())
+	if err != nil {
+		t.Fatalf("New(hybrid): %v", err)
+	}
+	assertProviderPkg(t, sp, "hybrid")
+
+	_ = sp.IsRunning("laptop-session")
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("configured local runtime was never invoked: %v", err)
+	}
+	if !strings.Contains(string(data), "is-running") {
+		t.Errorf("ops log = %q, want is-running routed to rex", data)
+	}
+
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	_ = sp.IsRunning("pc-session")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("remote session should not invoke the local rex runtime, got err=%v", err)
+	}
+}
+
+// Any unknown name builds tmux elsewhere (RUNTIME-SEL-006). For a hybrid
+// backend that would run remote sessions on the controller's host, unreported.
+func TestRuntimeRegistryForCity_HybridRejectsBadBackends(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hybrid config.HybridConfig
+		want   string
+	}{
+		{"local is hybrid", config.HybridConfig{Local: "hybrid"}, "local"},
+		{"remote is hybrid", config.HybridConfig{Remote: "hybrid"}, "remote"},
+		{"local is unknown", config.HybridConfig{Local: "rex"}, "local"},
+		{"remote is mistyped", config.HybridConfig{Remote: "k8"}, "remote"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := runtimeRegistryForCity(&config.City{Session: config.SessionConfig{Provider: "hybrid", Hybrid: tc.hybrid}})
+			if err == nil || !strings.Contains(err.Error(), "[session.hybrid] "+tc.want) {
+				t.Errorf("error = %v, want one that names [session.hybrid] %s", err, tc.want)
+			}
+		})
+	}
+	valid := &config.City{Session: config.SessionConfig{Hybrid: config.HybridConfig{Local: "tmux", Remote: "ssh:user@host"}}}
+	if _, err := runtimeRegistryForCity(valid); err != nil {
+		t.Errorf("a prefix selection as backend: %v", err)
+	}
+}
+
+func TestLoadCityConfig_RejectsUnknownHybridBackend(t *testing.T) {
+	cityDir := t.TempDir()
+	cityToml := "[workspace]\nname = \"hybrid-city\"\n\n[session]\nprovider = \"hybrid\"\n\n[session.hybrid]\nremote = \"k8\"\n"
+	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(cityToml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCityConfig(cityDir, io.Discard); err == nil || !strings.Contains(err.Error(), `remote = "k8"`) {
+		t.Errorf("loadCityConfig error = %v, want the mistyped backend named", err)
+	}
+}
+
+// A reload keeps the running provider unless something it was built from
+// changed, so a backend missing here is ignored until the next restart.
+func TestSessionProviderRebuildNeeded_HybridBackends(t *testing.T) {
+	base := func() *config.City {
+		return &config.City{
+			Runtimes: map[string]config.DiscoveredRuntime{"rex": {Name: "rex", Command: "/bin/rex"}},
+			Session:  config.SessionConfig{Hybrid: config.HybridConfig{Local: "rex"}},
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		provider string
+		change   func(*config.City)
+		want     bool
+	}{
+		{"nothing changed", "hybrid", func(*config.City) {}, false},
+		{"remote", "hybrid", func(c *config.City) { c.Session.Hybrid.Remote = "fake" }, true},
+		{"default spelled out", "hybrid", func(c *config.City) { c.Session.Hybrid.Remote = "k8s" }, false},
+		{"pack command behind a backend", "hybrid", func(c *config.City) {
+			c.Runtimes["rex"] = config.DiscoveredRuntime{Name: "rex", Command: "/bin/rex2"}
+		}, true},
+		{"another provider", "tmux", func(c *config.City) { c.Session.Hybrid.Local = "tmux" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldCfg, newCfg := base(), base()
+			tc.change(newCfg)
+			if got := sessionProviderRebuildNeeded(oldCfg, newCfg, tc.provider, tc.provider); got != tc.want {
+				t.Fatalf("sessionProviderRebuildNeeded = %v, want %v", got, tc.want)
+			}
+			old := sessionLegs{base: runtime.NewFake()}
+			if carried := carriedSessionLegs(old, oldCfg, newCfg, tc.provider, tc.provider).base != nil; carried == tc.want {
+				t.Errorf("running base carried = %v, want %v", carried, !tc.want)
+			}
+			if tc.want {
+				if got := providerSwapSummaryFor(oldCfg, newCfg, tc.provider, tc.provider, false); !strings.Contains(got, "backends") {
+					t.Errorf("summary = %q, want it to name the backends", got)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadCityConfig_HybridRuntimeSelection(t *testing.T) {
+	cityDir := t.TempDir()
+	cityToml := `
+[workspace]
+name = "hybrid-city"
+
+[session]
+provider = "hybrid"
+
+[session.hybrid]
+local = "subprocess"
+remote = "k8s"
+`
+	if err := os.WriteFile(filepath.Join(cityDir, "city.toml"), []byte(cityToml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadCityConfig(cityDir, io.Discard)
+	if err != nil {
+		t.Fatalf("loadCityConfig: %v", err)
+	}
+	if got := cfg.Session.Hybrid.LocalRuntime(); got != "subprocess" {
+		t.Errorf("local runtime = %q, want subprocess", got)
+	}
+	if got := cfg.Session.Hybrid.RemoteRuntime(); got != "k8s" {
+		t.Errorf("remote runtime = %q, want k8s", got)
+	}
+}
+
 func TestRuntimeRegistryForCity_BuiltinCollisionErrors(t *testing.T) {
 	for _, name := range []string{"subprocess", "tmux"} {
 		cfg := &config.City{Runtimes: map[string]config.DiscoveredRuntime{

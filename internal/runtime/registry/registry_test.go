@@ -306,6 +306,63 @@ func TestHostCapabilitiesFollowSelectionResolution(t *testing.T) {
 	}
 }
 
+func TestReplaceSwapsOnlyTheFactory(t *testing.T) {
+	r := New()
+	old, oldCalls := fakeFactory(t)
+	caps := runtime.HostCapabilities{SharesHostFilesystem: true}
+	if err := r.Register("hosted", old, WithHostCapabilities(StaticHostCapabilities(caps))); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	shared := r.Clone()
+
+	replacement, newCalls := fakeFactory(t)
+	if err := r.Replace(" hosted ", replacement); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	if _, err := r.New("hosted", config.SessionConfig{}, "city", "/city"); err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if *oldCalls != 0 || *newCalls != 1 {
+		t.Errorf("factory calls: old %d, new %d, want 0 and 1", *oldCalls, *newCalls)
+	}
+	if got := r.HostCapabilities("hosted", "city", "/city"); got != caps {
+		t.Errorf("host capabilities = %+v, want %+v kept", got, caps)
+	}
+
+	// The registry it was cloned from still builds the original.
+	if _, err := shared.New("hosted", config.SessionConfig{}, "city", "/city"); err != nil {
+		t.Fatalf("New on the original: %v", err)
+	}
+	if *oldCalls != 1 {
+		t.Errorf("original registry used the replacement factory")
+	}
+
+	other := runtime.HostCapabilities{RunsHostPreStart: true}
+	if err := r.Replace("hosted", replacement, WithHostCapabilities(StaticHostCapabilities(other))); err != nil {
+		t.Fatalf("Replace with options: %v", err)
+	}
+	if got := r.HostCapabilities("hosted", "city", "/city"); got != other {
+		t.Errorf("host capabilities = %+v, want %+v from the options", got, other)
+	}
+}
+
+func TestReplaceRejectsBadInput(t *testing.T) {
+	r := New()
+	f, _ := fakeFactory(t)
+	if err := r.Register("known", f); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if err := r.Replace(" ", f); err == nil {
+		t.Error("no error for a blank name")
+	}
+	if err := r.Replace("known", nil); err == nil {
+		t.Error("no error for a nil factory")
+	}
+	if err := r.Replace("unknown", f); err == nil {
+		t.Error("no error for a name that was never registered")
+	}
+}
+
 func TestCloneKeepsHostCapabilities(t *testing.T) {
 	r := New()
 	f, _ := fakeFactory(t)
