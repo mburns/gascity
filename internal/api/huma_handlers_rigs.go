@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"golang.org/x/sync/errgroup"
+
 	"github.com/gastownhall/gascity/internal/api/apierr"
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/config"
@@ -68,15 +70,21 @@ func (s *Server) humaHandleRigList(ctx context.Context, input *RigListInput) (*L
 	wantGit := input.Git
 
 	runtimeSessions := s.newAgentSessionResolver(ctx, cfg, cityName)
-	pools := newRequestSessionListing(sp)
-	rigs := make([]rigResponse, 0, len(cfg.Rigs))
-	for _, rig := range cfg.Rigs {
-		resp := s.buildRigResponse(cfg, rig, sp, pools, runtimeSessions, cityName, s.state.CityPath())
-		if wantGit {
-			resp.Git = fetchGitStatus(rig.Path)
-		}
-		rigs = append(rigs, resp)
+	observer := newRigObserver(sp, newRequestSessionListing(sp))
+	rigs := make([]rigResponse, len(cfg.Rigs))
+	var group errgroup.Group
+	group.SetLimit(rigObservationConcurrency)
+	for i, rig := range cfg.Rigs {
+		group.Go(func() error {
+			resp := s.buildRigResponse(cfg, rig, observer, runtimeSessions, cityName, s.state.CityPath())
+			if wantGit {
+				resp.Git = fetchGitStatus(rig.Path)
+			}
+			rigs[i] = resp
+			return nil
+		})
 	}
+	_ = group.Wait()
 	partialErrors := runtimeSessions.partialErrors()
 	return &ListOutput[rigResponse]{
 		Index: index,
@@ -101,7 +109,8 @@ func (s *Server) humaHandleRigGet(ctx context.Context, input *RigGetInput) (*Ind
 		if rig.Name == name {
 			cityName := s.state.CityName()
 			runtimeSessions := s.newAgentSessionResolver(ctx, cfg, cityName)
-			resp := s.buildRigResponse(cfg, rig, sp, newRequestSessionListing(sp), runtimeSessions, cityName, s.state.CityPath())
+			observer := newRigObserver(sp, newRequestSessionListing(sp))
+			resp := s.buildRigResponse(cfg, rig, observer, runtimeSessions, cityName, s.state.CityPath())
 			if wantGit {
 				resp.Git = fetchGitStatus(rig.Path)
 			}

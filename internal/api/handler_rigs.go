@@ -4,7 +4,10 @@ import (
 	"context"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/gastownhall/gascity/internal/agent"
 	"github.com/gastownhall/gascity/internal/config"
@@ -41,46 +44,105 @@ type gitStatus struct {
 	Behind       int    `json:"behind"`
 }
 
+// rigObservationConcurrency bounds how many sessions one rig request observes
+// at a time. An observation is several provider reads, each a network round
+// trip on a remote runtime.
+const rigObservationConcurrency = 16
+
+// rigObserver observes sessions for one rig request. It observes a session at
+// most once, so the running counts and the suspension check share an answer,
+// and at most rigObservationConcurrency at a time. It is safe for concurrent
+// use.
+type rigObserver struct {
+	sp    runtime.Provider
+	pools sessionLister
+	slots chan struct{}
+
+	mu   sync.Mutex
+	seen map[rigObservationKey]func() worker.LiveObservation
+}
+
+// rigObservationKey includes the agent because its process names decide
+// whether the session reads alive.
+type rigObservationKey struct {
+	agent, sessionName string
+}
+
+func newRigObserver(sp runtime.Provider, pools sessionLister) *rigObserver {
+	return &rigObserver{
+		sp:    sp,
+		pools: pools,
+		slots: make(chan struct{}, rigObservationConcurrency),
+		seen:  make(map[rigObservationKey]func() worker.LiveObservation),
+	}
+}
+
+// observe returns sessionName's observation for agent a. A session the
+// request's attested listing does not name is stopped without a probe
+// (listedAbsent).
+func (o *rigObserver) observe(a config.Agent, sessionName string, processNames func() []string) worker.LiveObservation {
+	if listedAbsent(o.pools, sessionName) {
+		return worker.LiveObservation{SessionName: sessionName}
+	}
+	key := rigObservationKey{agent: a.QualifiedName(), sessionName: sessionName}
+	o.mu.Lock()
+	once, ok := o.seen[key]
+	if !ok {
+		once = sync.OnceValue(func() worker.LiveObservation {
+			o.slots <- struct{}{}
+			defer func() { <-o.slots }()
+			return observeProviderSession(o.sp, sessionName, processNames())
+		})
+		o.seen[key] = once
+	}
+	o.mu.Unlock()
+	return once()
+}
+
 // buildRigResponse creates a rigResponse with agent counts and last activity.
-// Each agent row is observed on the runtime session it runs under, as
-// sessions resolves it. pools answers unlimited-pool expansion for the whole
-// request (newRequestSessionListing), and a session its attested listing
-// does not name is stopped without a probe (listedAbsent).
-func (s *Server) buildRigResponse(cfg *config.City, rig config.Rig, sp runtime.Provider, pools sessionLister, sessions *agentSessionResolver, cityName, cityPath string) rigResponse {
+// Each agent row is observed, concurrently, on the runtime session it runs
+// under, as sessions resolves it. The observer's listing answers
+// unlimited-pool expansion for the whole request (newRequestSessionListing).
+func (s *Server) buildRigResponse(cfg *config.City, rig config.Rig, observer *rigObserver, sessions *agentSessionResolver, cityName, cityPath string) rigResponse {
 	tmpl := cfg.Workspace.SessionTemplate
 	var agentCount, runningCount int
 	var maxActivity time.Time
+	var mu sync.Mutex
+	var rows errgroup.Group
+	rows.SetLimit(rigObservationConcurrency)
 
 	for _, a := range cfg.Agents {
 		if workdirutil.ConfiguredRigName(cityPath, a, cfg.Rigs) != rig.Name {
 			continue
 		}
 		processNames := lazyAgentProcessNames(cfg, a)
-		expanded := expandAgent(a, cityName, tmpl, pools, cfg.NamedSessions)
+		expanded := expandAgent(a, cityName, tmpl, observer.pools, cfg.NamedSessions)
 		for _, ea := range expanded {
 			agentCount++
-			var obs worker.LiveObservation
-			sessions.resolve(a, ea.qualifiedName, func(sessionName string) bool {
-				if listedAbsent(pools, sessionName) {
-					obs = worker.LiveObservation{SessionName: sessionName}
-					return false
+			rows.Go(func() error {
+				var obs worker.LiveObservation
+				sessions.resolve(a, ea.qualifiedName, func(sessionName string) bool {
+					obs = observer.observe(a, sessionName, processNames)
+					return obs.Running
+				})
+				mu.Lock()
+				defer mu.Unlock()
+				if obs.Running {
+					runningCount++
 				}
-				obs = observeProviderSession(sp, sessionName, processNames())
-				return obs.Running
+				if obs.LastActivity != nil && obs.LastActivity.After(maxActivity) {
+					maxActivity = *obs.LastActivity
+				}
+				return nil
 			})
-			if obs.Running {
-				runningCount++
-			}
-			if obs.LastActivity != nil && obs.LastActivity.After(maxActivity) {
-				maxActivity = *obs.LastActivity
-			}
 		}
 	}
+	_ = rows.Wait()
 
 	resp := rigResponse{
 		Name:                rig.Name,
 		Path:                rig.Path,
-		Suspended:           s.rigSuspended(cfg, rig, sp, pools, cityName, cityPath),
+		Suspended:           s.rigSuspended(cfg, rig, observer, cityName, cityPath),
 		Prefix:              rig.EffectivePrefix(),
 		DefaultBranch:       rig.EffectiveDefaultBranch(),
 		DefaultSlingTarget:  rig.DefaultSlingTarget,
@@ -102,7 +164,7 @@ func (s *Server) buildRigResponse(cfg *config.City, rig config.Rig, sp runtime.P
 // intentionally NOT consulted — `gc doctor` surfaces it as a migration
 // target. The first agent row that is not suspended decides the answer, so
 // a rig with a stopped agent costs no further probes.
-func (s *Server) rigSuspended(cfg *config.City, rig config.Rig, sp runtime.Provider, pools sessionLister, cityName, cityPath string) bool {
+func (s *Server) rigSuspended(cfg *config.City, rig config.Rig, observer *rigObserver, cityName, cityPath string) bool {
 	if rs, err := suspensionstate.Load(fsys.OSFS{}, cityPath); err == nil &&
 		suspensionstate.EffectiveRigSuspended(rs, rig.Name, rig.EffectiveSuspendedOnStart()) {
 		return true
@@ -114,11 +176,11 @@ func (s *Server) rigSuspended(cfg *config.City, rig config.Rig, sp runtime.Provi
 			continue
 		}
 		processNames := lazyAgentProcessNames(cfg, a)
-		expanded := expandAgent(a, cityName, tmpl, pools, cfg.NamedSessions)
+		expanded := expandAgent(a, cityName, tmpl, observer.pools, cfg.NamedSessions)
 		for _, ea := range expanded {
 			agentCount++
 			sessionName := agent.SessionNameFor(cityName, ea.qualifiedName, tmpl)
-			if listedAbsent(pools, sessionName) || !observeProviderSession(sp, sessionName, processNames()).Suspended {
+			if !observer.observe(a, sessionName, processNames).Suspended {
 				return false
 			}
 		}
@@ -128,16 +190,12 @@ func (s *Server) rigSuspended(cfg *config.City, rig config.Rig, sp runtime.Provi
 
 // lazyAgentProcessNames returns a's process names, resolved on the first call
 // only: resolving them resolves a's provider chain, which dominated the rig
-// list's cost once stopped rows stopped being probed.
+// list's cost once stopped rows stopped being probed. It is safe for
+// concurrent use.
 func lazyAgentProcessNames(cfg *config.City, a config.Agent) func() []string {
-	var names []string
-	resolved := false
-	return func() []string {
-		if !resolved {
-			names, resolved = config.AgentProcessNames(cfg, a, exec.LookPath), true
-		}
-		return names
-	}
+	return sync.OnceValue(func() []string {
+		return config.AgentProcessNames(cfg, a, exec.LookPath)
+	})
 }
 
 // gitStatusTimeout bounds how long git operations can take per rig.

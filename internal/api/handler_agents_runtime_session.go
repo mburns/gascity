@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"sync"
 
 	"github.com/gastownhall/gascity/internal/config"
 )
@@ -26,7 +27,10 @@ type agentSessionResolver struct {
 	cityName     string
 	sessTmpl     string
 	readSnapshot func() statusSessionSnapshot
-	snapshot     *statusSessionSnapshot
+
+	// mu guards snapshot: a request may resolve its rows concurrently.
+	mu       sync.Mutex
+	snapshot *statusSessionSnapshot
 }
 
 // newAgentSessionResolver returns a resolver for cfg's agents that reads the
@@ -67,6 +71,8 @@ func (r *agentSessionResolver) resolve(a config.Agent, qualifiedName string, liv
 // incomplete. A row it could not resolve kept its canonical name, so its
 // liveness is unknown, not stopped.
 func (r *agentSessionResolver) partialErrors() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.snapshot == nil {
 		return nil
 	}
@@ -74,6 +80,8 @@ func (r *agentSessionResolver) partialErrors() []string {
 }
 
 func (r *agentSessionResolver) sessions() statusSessionSnapshot {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.snapshot == nil {
 		snapshot := r.readSnapshot()
 		r.snapshot = &snapshot
