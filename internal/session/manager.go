@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/gastownhall/gascity/internal/beadmeta"
 	"github.com/gastownhall/gascity/internal/beads"
 	"github.com/gastownhall/gascity/internal/clock"
@@ -2594,13 +2596,25 @@ func (m *Manager) EnrichInfo(info Info) Info {
 	return info
 }
 
-// EnrichInfos applies EnrichInfo to each element in place and returns the same
-// slice, for the list read path (filter the persisted projection first, then
-// enrich the survivors — matching ListFullFromBeads' order).
+// enrichConcurrency bounds how many sessions EnrichInfos observes at a time.
+// An observation is several provider reads, each a network round trip on a
+// remote runtime.
+const enrichConcurrency = 16
+
+// EnrichInfos applies EnrichInfo to each element in place, concurrently, and
+// returns the same slice, for the list read path (filter the persisted
+// projection first, then enrich the survivors — matching ListFullFromBeads'
+// order).
 func (m *Manager) EnrichInfos(infos []Info) []Info {
+	var group errgroup.Group
+	group.SetLimit(enrichConcurrency)
 	for i := range infos {
-		infos[i] = m.EnrichInfo(infos[i])
+		group.Go(func() error {
+			infos[i] = m.EnrichInfo(infos[i])
+			return nil
+		})
 	}
+	_ = group.Wait()
 	return infos
 }
 

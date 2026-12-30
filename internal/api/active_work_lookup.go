@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/gastownhall/gascity/internal/beads"
@@ -23,12 +24,16 @@ import (
 // its cache cannot answer resolves no work-store bead, since that unread store
 // may hold the winning one, while a row the caches answer still resolves. The
 // response reports the failure: the session lists in active_work_errors, the
-// agent list as partial. One request's row loop uses it sequentially.
+// agent list as partial. One request's rows may use it concurrently.
 type activeWorkLookup struct {
 	ctx    context.Context
 	budget time.Duration
-	left   time.Duration
-	err    error
+
+	// mu makes the rows of a page, enriched concurrently, read one at a time,
+	// so the budget counts each read once.
+	mu   sync.Mutex
+	left time.Duration
+	err  error
 }
 
 // newActiveWorkLookup starts a lookup whose reads end with ctx, the request's
@@ -49,6 +54,8 @@ func newActiveWorkLookup(ctx context.Context) *activeWorkLookup {
 // fails, a refresh the budget ran out waiting for, or a read the spent
 // budget refuses fails the lookup; list then reports false.
 func (l *activeWorkLookup) list(state State, st storeref.Stores, rig string, store beads.WorkStore, query beads.ListQuery) ([]beads.Bead, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	spent := l.budget - l.left
 	wait := l.left
 	if l.err != nil {
