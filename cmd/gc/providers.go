@@ -1411,14 +1411,15 @@ func k8sPodSecurityFromConfig(cfg config.K8sConfig) sessionk8s.PodSecurityConfig
 // generated pods.
 func k8sPodSettingsFromConfig(cfg config.K8sConfig) sessionk8s.PodSettings {
 	return sessionk8s.PodSettings{
-		Namespace:  cfg.Namespace,
-		Image:      cfg.Image,
-		Context:    cfg.Context,
-		CPURequest: cfg.CPURequest,
-		MemRequest: cfg.MemRequest,
-		CPULimit:   cfg.CPULimit,
-		MemLimit:   cfg.MemLimit,
-		Prebaked:   cfg.Prebaked,
+		Namespace:    cfg.Namespace,
+		Image:        cfg.Image,
+		Context:      cfg.Context,
+		CPURequest:   cfg.CPURequest,
+		MemRequest:   cfg.MemRequest,
+		CPULimit:     cfg.CPULimit,
+		MemLimit:     cfg.MemLimit,
+		StageExclude: cfg.StageExclude,
+		Prebaked:     cfg.Prebaked,
 	}
 }
 

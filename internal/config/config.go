@@ -2195,6 +2195,13 @@ type K8sConfig struct {
 	CPULimit string `toml:"cpu_limit,omitempty" jsonschema:"default=2"`
 	// MemLimit is the pod memory limit. Default: "4Gi".
 	MemLimit string `toml:"mem_limit,omitempty" jsonschema:"default=4Gi"`
+	// StageExclude names city content to leave out of agent pods, on top of the
+	// controller state that is never copied. The whole city is uploaded at every
+	// pod start, so exclude what agents in pods do not use. As in a gitignore
+	// file, a name without a slash matches at any depth ("node_modules") and one
+	// with a slash is a path from the city root ("/checkouts"). Wildcards are not
+	// supported.
+	StageExclude []string `toml:"stage_exclude,omitempty"`
 	// Prebaked skips init container staging and EmptyDir volumes when true.
 	// Use with images built by `gc build-image` that have city content baked in.
 	Prebaked bool `toml:"prebaked,omitempty"`
