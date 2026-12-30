@@ -194,6 +194,7 @@
               "guides/using-json-from-gc",
               "guides/sharing-a-rig-store",
               "guides/beads-cloud-credentials",
+              "guides/agents-on-kubernetes",
               "guides/connected-clients",
               "guides/multi-agent-engineering-environment",
               "guides/gitignore"

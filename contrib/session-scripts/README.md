@@ -149,5 +149,5 @@ root to create the account and chown its work directory before switching with
 `su`. Such pods are not admitted under Restricted Pod Security; use that
 compatibility path only in namespaces whose policy permits it.
 
-See [docs/k8s-guide.md](../../docs/k8s-guide.md) for the full setup guide,
-K8s manifests, and agent Dockerfile.
+See [Run Agents on Kubernetes](../../docs/guides/agents-on-kubernetes.md) for
+setup, sizing and troubleshooting.
