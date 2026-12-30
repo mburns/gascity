@@ -21,6 +21,15 @@ standalone use intact, but reject it when any UID, GID, or `fsGroup` is
 explicitly configured through TOML or `GC_K8S_*` environment overrides. Do not
 describe those Pods as Restricted-compatible.
 
+## What a pod start uploads
+
+A pod start streams the whole city through `pods/exec`, from wherever the
+controller runs, so its size decides whether the start beats
+`[session] startup_timeout`. Never stage controller state: `cityTemplateState`
+leaves out `.gc`, any `.beads` and `.dolt-backup`. Keep it to state that Gas City
+itself writes and that a pod never reads; `gc init --from` already discards the
+first two.
+
 ## Pod informer (controller only)
 
 Five session-pod reads are served from one shared, namespaced pod informer
