@@ -29,6 +29,17 @@ also reach `k8sPodSettingsFromConfig` in `cmd/gc`. The reload check compares
 that struct, and a field it does not carry is ignored until the controller
 restarts.
 
+## What a pod start uploads
+
+A pod start streams the whole city through `pods/exec`, from wherever the
+controller runs, so its size decides whether the start beats
+`[session] startup_timeout`. Never stage controller state: `cityTemplateState`
+leaves out `.gc`, any `.beads` and `.dolt-backup`. Keep it to state that Gas City
+itself writes and that a pod never reads; `gc init --from` already discards the
+first two. Anything specific to one city belongs in `[session.k8s]
+stage_exclude`, not in that function: a name that one city can drop, another
+needs.
+
 ## Pod informer (controller only)
 
 Five session-pod reads are served from one shared, namespaced pod informer

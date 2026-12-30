@@ -1338,6 +1338,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A city can leave content out of its agent pods.** The whole city is uploaded
+  at every pod start. `[session.k8s] stage_exclude` names what pods do not need,
+  such as `node_modules` at any depth or `/checkouts` at the top of the city.
+
 - **gc recognizes a workspace connected to `bd serve` (backend `http`).** A
   city or rig whose `.beads/metadata.json` names backend `http` (a workspace
   `bd connect` converted) failed every env projection with an unknown-backend
@@ -1878,6 +1882,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running provider on reload, which stops its sessions, as a change to the
   Secret projections already does. **Check `[session.k8s]` for old values before
   you upgrade:** they were ignored until now.
+
+- **A pod start no longer uploads `.gc`, `.beads` or `.dolt-backup`.** The pod
+  discarded or never read them, and in a long-lived city they run to gigabytes,
+  which could outlast the start timeout.
 
 - **`gc bd` reads the `--assignee`, `--set-metadata` and `--metadata` values
   bd's command parses wherever they are written.** bd's command parses flags

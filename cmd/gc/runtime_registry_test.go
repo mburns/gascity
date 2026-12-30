@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -531,6 +532,7 @@ func TestSessionProviderRebuildNeeded_K8sPodSettings(t *testing.T) {
 		{"image under hybrid", "hybrid", func(c *config.K8sConfig) { c.Image = "worker:2" }, true},
 		{"namespace", "k8s", func(c *config.K8sConfig) { c.Namespace = "agents" }, true},
 		{"memory limit", "k8s", func(c *config.K8sConfig) { c.MemLimit = "24Gi" }, true},
+		{"stage exclude", "k8s", func(c *config.K8sConfig) { c.StageExclude = []string{"node_modules"} }, true},
 		{"image under tmux", "tmux", func(c *config.K8sConfig) { c.Image = "worker:2" }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -598,13 +600,14 @@ func TestK8sSecretProjectionReachesBuiltinAndHybridProviders(t *testing.T) {
 	wantMounts := []runtime.K8sSecretMount{{Secret: "service-files", MountPath: "/run/service"}}
 	wantSettings := sessionk8s.PodSettings{
 		Namespace: "agents", Image: "registry.example/worker:1", Context: "lab",
-		CPURequest: "250m", MemRequest: "512Mi", CPULimit: "3", MemLimit: "6Gi", Prebaked: true,
+		CPURequest: "250m", MemRequest: "512Mi", CPULimit: "3", MemLimit: "6Gi",
+		StageExclude: []string{"node_modules"}, Prebaked: true,
 	}
 	var calls int
 	runAsUser, runAsGroup, fsGroup := int64(12345), int64(2000), int64(1001)
 	newSeamBackedK8sProvider = func(settings sessionk8s.PodSettings, podSecurity sessionk8s.PodSecurityConfig, env []runtime.K8sSecretEnv, mounts []runtime.K8sSecretMount, cityName string) (runtime.Provider, error) {
 		calls++
-		if settings != wantSettings {
+		if !reflect.DeepEqual(settings, wantSettings) {
 			t.Errorf("K8s constructor call %d settings = %+v, want %+v", calls, settings, wantSettings)
 		}
 		if podSecurity.RunAsUser == nil || *podSecurity.RunAsUser != runAsUser ||
@@ -626,7 +629,8 @@ func TestK8sSecretProjectionReachesBuiltinAndHybridProviders(t *testing.T) {
 
 	sc := config.SessionConfig{RemoteMatch: "remote", K8s: config.K8sConfig{
 		Namespace: "agents", Image: "registry.example/worker:1", Context: "lab",
-		CPURequest: "250m", MemRequest: "512Mi", CPULimit: "3", MemLimit: "6Gi", Prebaked: true,
+		CPURequest: "250m", MemRequest: "512Mi", CPULimit: "3", MemLimit: "6Gi",
+		StageExclude: []string{"node_modules"}, Prebaked: true,
 		SecretEnv:    []config.K8sSecretEnv{{Name: "SERVICE_TOKEN", Secret: "service-auth", Key: "token"}},
 		SecretMounts: []config.K8sSecretMount{{Secret: "service-files", MountPath: "/run/service"}},
 		RunAsUser:    &runAsUser,

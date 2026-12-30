@@ -568,6 +568,7 @@ K8sConfig holds native K8s session provider settings; identity fields run_as_use
 | `mem_request` | string |  | `1Gi` | MemRequest is the pod memory request. Default: "1Gi". |
 | `cpu_limit` | string |  | `2` | CPULimit is the pod CPU limit. Default: "2". |
 | `mem_limit` | string |  | `4Gi` | MemLimit is the pod memory limit. Default: "4Gi". |
+| `stage_exclude` | []string |  |  | StageExclude names city content to leave out of agent pods, on top of the controller state that is never copied. The whole city is uploaded at every pod start, so exclude what agents in pods do not use. As in a gitignore file, a name without a slash matches at any depth ("node_modules") and one with a slash is a path from the city root ("/checkouts"). Wildcards are not supported. |
 | `prebaked` | boolean |  |  | Prebaked skips init container staging and EmptyDir volumes when true. Use with images built by `gc build-image` that have city content baked in. |
 | `secret_env` | []K8sSecretEnv |  |  | SecretEnv projects Kubernetes Secret keys into named container env vars. A non-empty list replaces the default GITHUB_TOKEN projection. |
 | `secret_mounts` | []K8sSecretMount |  |  | SecretMounts mounts Kubernetes Secrets read-only into the agent container. A non-empty list replaces the default claude-credentials mount. |

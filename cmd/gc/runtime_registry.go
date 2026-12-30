@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -258,7 +259,7 @@ func k8sPodSettingsChanged(oldCfg, newCfg *config.City, name string) bool {
 	if oldCfg == nil || newCfg == nil || (name != "k8s" && name != "hybrid") {
 		return false
 	}
-	return k8sPodSettingsFromConfig(oldCfg.Session.K8s) != k8sPodSettingsFromConfig(newCfg.Session.K8s)
+	return !reflect.DeepEqual(k8sPodSettingsFromConfig(oldCfg.Session.K8s), k8sPodSettingsFromConfig(newCfg.Session.K8s))
 }
 
 // int64PtrEqual reports whether two optional values are both unset or both
