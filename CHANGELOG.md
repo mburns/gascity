@@ -1338,6 +1338,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An agent can run in a pod for a rig outside the city directory** when it has
+  its own `work_dir` inside the city, where it can clone the rig's repository.
+  Before, every such start was refused.
+
 - **gc recognizes a workspace connected to `bd serve` (backend `http`).** A
   city or rig whose `.beads/metadata.json` names backend `http` (a workspace
   `bd connect` converted) failed every env projection with an unknown-backend
